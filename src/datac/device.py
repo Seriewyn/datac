@@ -245,7 +245,7 @@ class Agilent34970A(SerialDevice):
         cmd = f"INIT{self.EOI}"
         self.serial.write(cmd.encode())
         
-        return ser.readline().decode('ascii').strip()
+        return self.serial.readline().decode('ascii').strip()
 
     def open_valve(self, channels_name: list) -> None :
         """Open the valves in channels.

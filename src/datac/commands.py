@@ -64,7 +64,7 @@ def load(file: str, section: str = 'Default') -> None:
         print(f"Loading failed. File {file} does not exist.")
         return
     except cpars.Error as e:
-        print(f"Loading failed. Error reading file", e)
+        print("Loading failed. Error reading file", e)
         return
 
     # Reset the dictionnary `var`
@@ -77,7 +77,11 @@ def load(file: str, section: str = 'Default') -> None:
    #     except:
    #         print(f"Loading failed. File {file} has no entry {v} in section {section}.")
     #        return
-    var = dict(config.items(section))
+    try:
+        var = dict(config.items(section))
+    except:
+        print(f"No section named '{section}' in file '{file}'.")
+        return
 
     # Correct the types of the dictionnary
     #var['tsleep'] = int(var['tsleep'])
@@ -86,6 +90,8 @@ def load(file: str, section: str = 'Default') -> None:
     #var['channels'] = var['channels'].split('\n')
     #if len(var['channels']): # Channel not empty
     #    var['channels'] = [c.split(';') for c in var['channels']]
+
+    # TODO : check device existence
 
     # Test connection
     device = select_device(var['device'], **var)
