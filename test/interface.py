@@ -1,10 +1,11 @@
 import sys
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Slot
 from PySide6.QtWidgets import (
         QApplication, QMainWindow, QWidget, QTabWidget, QVBoxLayout, QLabel, QTableWidget, QTableWidgetItem, QPushButton, QTreeWidget, QTreeWidgetItem, QTreeView, QAbstractItemView
     )
 from PySide6.QtTest import QAbstractItemModelTester
 from treemodel import TreeModel
+from pathlib import Path
 
 class MainWindow(QMainWindow):
     def __init__(self):
@@ -83,18 +84,45 @@ class MainWindow(QMainWindow):
 
 
         # headers = ["Channels", "Enabled", "Name", "Type", "Range", "Resolution", "Enable scaling", "Gain", "Offset", "Label"]
-        headers = ["Title", "Description"]
-        self.channelConfigModel = TreeModel(headers, "/home/dthomas/Downloads/editabletreemodel/default.txt", self)
-
-        if "-t" in sys.argv:
-            QAbstractItemModelTester(self.channelConfigModel, self)
-        self.channelConfigView.setModel(self.channelConfigModel)
-        self.channelConfigView.expandAll()
-
-        for column in range(self.channelConfigModel.columnCount()):
-            self.channelConfigView.resizeColumnToContents(column)
+        # headers = ["Title", "Description"]
+        # file = Path(__file__).parent / "default2.txt"
+        # self.channelConfigModel = TreeModel(headers, file.read_text(), self)
+        #
+        # if "-t" in sys.argv:
+        #     QAbstractItemModelTester(self.channelConfigModel, self)
+        # self.channelConfigView.setModel(self.channelConfigModel)
+        # self.channelConfigView.expandAll()
+        #
+        # for column in range(self.channelConfigModel.columnCount()):
+        #     self.channelConfigView.resizeColumnToContents(column)
         layout.addWidget(self.channelConfigView)
         tab.setLayout(layout)
+        #
+        # selection_model = self.channelConfigView.selectionModel()
+        # selection_model.selectionChanged.connect(self.update_actions)
+        #
+        # self.update_actions()
+
+        return tab
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not hasattr(self, "channelConfigModelLoaded"):
+            file = Path(__file__).parent / "default3.txt"
+            print("Fichier TreeModel :", file)
+            print("Existe :", file.exists())
+            print("Contenu :")
+            print(file.read_text())
+
+            self.channelConfigModel = TreeModel(["Title", "Description"], file.read_text(), self)
+            if "-t" in sys.argv:
+                QAbstractItemModelTester(self.channelConfigModel, self)
+
+            self.channelConfigView.setModel(self.channelConfigModel)
+            self.channelConfigView.expandAll()
+            for column in range(self.channelConfigModel.columnCount()):
+                self.channelConfigView.resizeColumnToContents(column)
+            self.channelConfigModelLoaded = True
 
     #     self.channelConfigTable = QTableWidget()
     # def sensors_tab(self):
@@ -139,6 +167,25 @@ class MainWindow(QMainWindow):
     def graph_tab(self):
         tab = QWidget()
         return tab
+    
+    @Slot()
+    def update_actions(self) -> None:
+        selection_model = self.channelConfigView.selectionModel()
+        has_selection: bool = not selection_model.selection().isEmpty()
+        # self.remove_row_action.setEnabled(has_selection)
+        # self.remove_column_action.setEnabled(has_selection)
+
+        current_index = selection_model.currentIndex()
+        has_current: bool = current_index.isValid()
+        # self.insert_row_action.setEnabled(has_current)
+        # self.insert_column_action.setEnabled(has_current)
+
+        if has_current:
+            self.channelConfigView.closePersistentEditor(current_index)
+            msg = f"Position: ({current_index.row()},{current_index.column()})"
+            if not current_index.parent().isValid():
+                msg += " in top level"
+            self.statusBar().showMessage(msg)
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
