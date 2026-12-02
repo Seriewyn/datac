@@ -31,7 +31,7 @@ from acquisition.configuration import ChannelSettings, measurement_ranges
 from instruments.drivers import ChannelSpec
 from preferences import decimal_locale, display_decimal, interface_decimal_separator
 from tabs.devicetab import DetectedDevice
-from tabs.table_style import style_table
+from tabs.table_style import is_edit_enter, style_table
 
 from localization import bind_text, tr
 from ui.messages import MessageBox
@@ -72,9 +72,12 @@ class ChannelComboBox(QComboBox):
     """Open a sensor dropdown immediately and notify the delegate when it closes."""
     popup_closed = Signal()
 
-    def __init__(self, parent):
+    def __init__(self, parent, style):
         """Initialize the dropdown and install the popup event filter."""
         super().__init__(parent)
+        self.setStyle(style)
+        self.setBackgroundRole(QPalette.ColorRole.Base)
+        self.setAutoFillBackground(True)
         self.view().installEventFilter(self)
 
     def eventFilter(self, watched, event):
@@ -181,9 +184,16 @@ class ChannelDelegate(QStyledItemDelegate):
         return super().editorEvent(event, model, option, index)
 
     def eventFilter(self, editor, event):
-        """Prevent modified Tab chords from moving an active editor."""
+        """Commit text edits immediately and preserve modified Tab shortcuts."""
         if is_modified_tab(event):
             event.accept()
+            return True
+        if (isinstance(editor, QLineEdit) and event.type() == QEvent.Type.KeyPress
+                and is_edit_enter(event)):
+            event.accept()
+            if not event.isAutoRepeat() and editor.hasAcceptableInput():
+                self.commitData.emit(editor)
+                self.closeEditor.emit(editor, QStyledItemDelegate.EndEditHint.SubmitModelCache)
             return True
         return super().eventFilter(editor, event)
 
@@ -191,7 +201,7 @@ class ChannelDelegate(QStyledItemDelegate):
         """Create a dropdown for measurement choices or a localized coefficient editor."""
         table = self.parent()
         if index.column() in (FUNCTION_COLUMN, RANGE_COLUMN):
-            editor = ChannelComboBox(parent)
+            editor = ChannelComboBox(parent, table.style())
             for value in table.choices(index.row(), index.column()):
                 editor.addItem(tr(value), value)
             editor.activated.connect(lambda: self.commitData.emit(editor))
@@ -246,7 +256,13 @@ class ChannelTable(QTableWidget):
             and index.column() in (FUNCTION_COLUMN, RANGE_COLUMN)
             and QApplication.keyboardModifiers() == Qt.KeyboardModifier.NoModifier
         ):
-            self.edit(index)
+            self.begin_cell_edit(index)
+
+    def begin_cell_edit(self, index):
+        """Start editing an enabled cell when no editor is already open."""
+        editable = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsEditable
+        if self.state() != QAbstractItemView.State.EditingState and (index.flags() & editable) == editable:
+            self.edit(index, QAbstractItemView.EditTrigger.AllEditTriggers, None)
 
     def set_acquisition_active(self, active):
         """Lock or unlock sensor editing and refresh the disabled appearance."""
@@ -338,11 +354,16 @@ class ChannelTable(QTableWidget):
         ):
             self._warn_acquisition_active()
             return
-        if enter and not (event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier):
-            index = self.currentIndex()
-            editable = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsEditable
-            if (index.flags() & editable) == editable:
-                self.edit(index)
+        if is_edit_enter(event):
+            if not event.isAutoRepeat():
+                checkboxes = [item for item in self.selectedItems()
+                              if item.flags() & Qt.ItemFlag.ItemIsUserCheckable
+                              and item.flags() & Qt.ItemFlag.ItemIsEnabled]
+                if checkboxes:
+                    for item in checkboxes:
+                        item.setCheckState(Qt.CheckState.Checked)
+                else:
+                    self.begin_cell_edit(self.currentIndex())
             event.accept()
             return
         cells = sorted((index.row(), index.column()) for index in self.selectedIndexes())

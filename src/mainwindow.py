@@ -2,11 +2,12 @@ import csv
 from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
+import sys
 from PySide6.QtCore import QSettings
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
-    QMainWindow, QTabWidget,
+    QMainWindow, QStyleFactory, QTabWidget,
 )
 
 from acquisition.files import (
@@ -70,14 +71,21 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(max(800, self.sensors_tab.minimum_table_width() + 12), 600)
         self.resize(self.minimumWidth(), min(850, self.screen().availableGeometry().height() - 64))
 
-        file_menu = self.menuBar().addMenu(tr("File"))
+        menu_bar = self.menuBar()
+        if sys.platform == "win32":
+            # Use Qt's text rendering for the menu labels, as for the table headers.
+            style = QStyleFactory.create("Fusion")
+            style.setParent(menu_bar)
+            menu_bar.setStyle(style)
+        menu_bar.setFont(QApplication.font())
+        file_menu = menu_bar.addMenu(tr("File"))
         bind_text(file_menu, "File", "setTitle")
         save = bind_text(file_menu.addAction("", self.save_acquisition), "Save acquisition file")
         save.setShortcut(QKeySequence.StandardKey.Save)
         self.load_action = bind_text(file_menu.addAction("", self.load_acquisition), "Load acquisition file")
         self.load_action.setShortcut(QKeySequence.StandardKey.Open)
-        bind_text(self.menuBar().addAction("", self.show_settings), "Settings")
-        bind_text(self.menuBar().addAction("", self.show_about), "About")
+        bind_text(menu_bar.addAction("", self.show_settings), "Settings")
+        bind_text(menu_bar.addAction("", self.show_about), "About")
 
     def show_settings(self) -> None:
         """Apply accepted preferences and refresh the translated controls and number formats."""
@@ -103,11 +111,12 @@ class MainWindow(QMainWindow):
         self.setMinimumWidth(max(800, self.sensors_tab.minimum_table_width() + 12))
 
     def show_about(self) -> None:
-        """Display the application version and contributor."""
+        """Display the application version and contributors."""
         MessageBox.about(
             self, tr("About DATAC"),
             f"<h3>DATAC</h3><p>Version {APPLICATION_VERSION}</p>"
-            f"<p><strong>{tr('Contributors')}</strong><br>"
+            f"<p><strong>{tr('Contributors')}</strong></p>"
+            '<p style="margin-left: 16px; margin-top: 0">'
             "Damien THOMAS<br>Elyamine DAHMANA</p>",
         )
 

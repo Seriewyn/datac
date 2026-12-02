@@ -12,6 +12,7 @@ from tabs.math_text import MATH_TEXT_SIZE, formula_path
 LEGEND_HEIGHT = 72
 SCROLLBAR_SIZE = 14
 COLUMN_SPACING = 12
+GRAPH_TEXT_SIZE = MATH_TEXT_SIZE + 1
 
 
 class GraphLegend(pg.GraphicsWidget):
@@ -22,7 +23,7 @@ class GraphLegend(pg.GraphicsWidget):
         self.entries = []
         self.text_color = QColor()
         self.font = QFont()
-        self.font.setPixelSize(MATH_TEXT_SIZE)
+        self.font.setPixelSize(GRAPH_TEXT_SIZE)
         self.row_height = 22
         self.column_widths = []
         self.body = QRectF()
@@ -47,7 +48,7 @@ class GraphLegend(pg.GraphicsWidget):
         """Measure the labels and arrange the visible curves in columns."""
         metrics = QFontMetricsF(self.font)
         self.entries = []
-        heights = [22]
+        heights = [max(22, metrics.height() + 4)]
         for curve, text in curves:
             path = formula_path(text)
             if path is None:
@@ -85,7 +86,12 @@ class GraphLegend(pg.GraphicsWidget):
     def _fit_columns(self, width):
         """Choose how many legend columns fit in the given width."""
         self.column_widths = []
-        for count in range(min(5, len(self.entries)), 0, -1):
+        if not self.entries:
+            return
+        smallest_entry = min(entry[3] for entry in self.entries)
+        capacity = int((width + COLUMN_SPACING) // (smallest_entry + COLUMN_SPACING))
+        max_columns = min(len(self.entries), max(1, capacity))
+        for count in range(max_columns, 0, -1):
             self.column_widths = [max(entry[3] for entry in self.entries[column::count])
                                   for column in range(count)]
             if self.content_width <= width:

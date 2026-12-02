@@ -8,7 +8,7 @@ import pyqtgraph as pg
 from pyqtgraph.exporters import Exporter
 from pyqtgraph.GraphicsScene.exportDialog import ExportDialog
 from PySide6.QtCore import QCoreApplication, QEvent, QIODevice, QMarginsF, QPointF, QRectF, QSaveFile, QSettings, QSize, QSizeF, Qt, QTimer
-from PySide6.QtGui import QColor, QCursor, QImage, QPageLayout, QPageSize, QPainter, QPdfWriter, QPen
+from PySide6.QtGui import QColor, QCursor, QFont, QImage, QPageLayout, QPageSize, QPainter, QPdfWriter, QPen
 from PySide6.QtSvg import QSvgGenerator
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QHBoxLayout, QHeaderView, QLabel,
@@ -23,12 +23,15 @@ from ui.file_dialog import choose_file, confirm_file_replacement
 from acquisition.graph_script import write_graph_script
 from preferences import dialog_directory, display_decimal, remember_dialog_directory
 from tabs.color_picker import CurveColorMenu, color_swatch
-from tabs.graph_legend import GraphLegend
+from tabs.graph_legend import GRAPH_TEXT_SIZE, GraphLegend
 from tabs.math_text import ChannelNameDelegate, ChannelTooltip, matplotlib_label
-from tabs.table_style import style_table
+from tabs.table_style import is_edit_enter, style_table
 
 from localization import bind_choices, bind_text, current_language, tr
 from ui.messages import MessageBox
+
+
+AXIS_LABEL_SIZE = f"{GRAPH_TEXT_SIZE + 1}px"
 
 
 DEFAULT_COLORS = (
@@ -105,6 +108,9 @@ class DecimalAxis(pg.AxisItem):
         """Store the separator before initializing the axis graphics item."""
         self.separator = separator
         super().__init__(orientation)
+        font = QFont()
+        font.setPixelSize(GRAPH_TEXT_SIZE)
+        self.setTickFont(font)
 
     def tickStrings(self, values, scale, spacing):
         """Format the automatic tick labels using the graph separator."""
@@ -168,6 +174,24 @@ class GraphExportDialog(ExportDialog):
         self.selectBox.setPen(pg.mkPen(self.palette().highlight().color(), width=3,
                                       style=Qt.PenStyle.DashLine))
         super().show(item)
+
+
+class GraphTable(QTableWidget):
+    """Apply keyboard shortcuts to selected curve visibility cells."""
+    VISIBILITY_COLUMN = 4
+
+    def keyPressEvent(self, event):
+        checked = is_edit_enter(event)
+        if not checked and event.key() not in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+            super().keyPressEvent(event)
+            return
+        for item in self.selectedItems():
+            if item.column() == self.VISIBILITY_COLUMN:
+                container = self.cellWidget(item.row(), item.column())
+                checkbox = container.findChild(QCheckBox)
+                if checkbox.isEnabled():
+                    checkbox.setChecked(checked)
+        event.accept()
 
 
 class GraphTab(QWidget):
@@ -261,17 +285,17 @@ class GraphTab(QWidget):
         options.addLayout(exports)
         layout.addLayout(options)
 
-        self.table = QTableWidget(0, 8)
-        self._translate_table()
+        self.table = GraphTable(0, 8)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setColumnHidden(3, not self.scale_check.isChecked())
         style_table(self.table)
         self.table.setItemDelegateForColumn(2, ChannelNameDelegate(self.table))
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        for column, width in ((0, 140), (1, 125), (3, 65), (4, 55), (5, 60), (6, 95), (7, 105)):
+        for column in (0, 1, 3, 4, 5, 6, 7):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
-            header.resizeSection(column, width)
+        self._translate_table()
         self.table.setMaximumWidth(1020)
         table_row = QHBoxLayout()
         table_row.addStretch()
@@ -303,6 +327,9 @@ class GraphTab(QWidget):
         headers = ("Instrument", "Channel number", "Channel name", "Scale",
                    "Show", "Color", "Marker", "Linestyle")
         self.table.setHorizontalHeaderLabels([tr(header) for header in headers])
+        header = self.table.horizontalHeader()
+        for column, width in ((0, 140), (1, 125), (3, 65), (4, 55), (5, 60), (6, 95), (7, 105)):
+            header.resizeSection(column, max(width, header.sectionSizeHint(column)))
         for row in range(self.table.rowCount()):
             self.table.item(row, 3).setToolTip(tr("Normalized value = measured value ÷ this factor"))
 
@@ -417,7 +444,8 @@ class GraphTab(QWidget):
     def _set_value_axis_label(self):
         """Label the vertical axis according to the scaling option."""
         label = "Normalized value" if self.scale_check.isChecked() else "Value"
-        self.plotWidget.setLabel("left", tr(label, language=self.graph_language))
+        self.plotWidget.setLabel("left", tr(label, language=self.graph_language),
+                                 **{"font-size": AXIS_LABEL_SIZE})
         # A text change can leave the axis geometry unchanged and skip label positioning.
         self.plotWidget.getAxis("left").resizeEvent()
 
@@ -435,6 +463,7 @@ class GraphTab(QWidget):
         """Label the time axis in the graph language and selected unit."""
         self.plotWidget.setLabel(
             "bottom", tr("Time ({unit})", language=self.graph_language, unit=self.time_unit.currentText()),
+            **{"font-size": AXIS_LABEL_SIZE},
         )
         self.plotWidget.getAxis("bottom").resizeEvent()
 
@@ -675,7 +704,9 @@ class GraphTab(QWidget):
         bind_text(show, "Show {label}", "setAccessibleName", label=series.label)
         show.setChecked(True)
         show.toggled.connect(lambda visible: self._set_curve_visibility(series, visible))
-        self._center_control(row, 4, show)
+        column = self.table.VISIBILITY_COLUMN
+        self._set_cell(self.table, row, column, "")
+        self._center_control(row, column, show)
 
         color_button = QToolButton()
         bind_text(color_button, "Color for {label}", "setAccessibleName", label=series.label)

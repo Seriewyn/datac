@@ -1,6 +1,16 @@
+import sys
+
 from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QColor, QFont, QPalette
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QStyleFactory
+
+
+def is_edit_enter(event):
+    """Recognize Enter and keypad Enter without shortcut modifiers."""
+    return (
+        event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+        and not event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+    )
 
 
 def style_table(table):
@@ -19,6 +29,11 @@ def style_table(table):
 
 def soften_table_selection(table):
     """Install a palette watcher and apply the softer selection color."""
+    if sys.platform == "win32":
+        # Native Windows item views can paint the system accent over the palette.
+        style = QStyleFactory.create("Fusion")
+        style.setParent(table)
+        table.setStyle(style)
     watcher = SelectionPalette(table)
     table.installEventFilter(watcher)
     watcher.apply()
@@ -47,6 +62,8 @@ def _apply_selection_palette(table):
         base = system_palette.color(group, role.Base)
         highlight = system_palette.color(group, role.Highlight)
         weight = 0.32 if base.lightness() < 128 else 0.20
+        if sys.platform == "win32":
+            weight *= 0.75
         color = QColor.fromRgbF(
             base.redF() + weight * (highlight.redF() - base.redF()),
             base.greenF() + weight * (highlight.greenF() - base.greenF()),
