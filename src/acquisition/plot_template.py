@@ -1,0 +1,256 @@
+"""Reproduce a DATAC acquisition plot using pandas and Matplotlib."""
+
+# Requires pandas, matplotlib and openpyxl for XLSX.
+# Graphical open and save dialogs use PySide6. Explicit paths work without it.
+
+import argparse
+from collections import Counter
+import csv
+from itertools import cycle
+from math import floor, log10
+from pathlib import Path
+import re
+
+import matplotlib
+from matplotlib.mathtext import MathTextParser
+from matplotlib.ticker import ScalarFormatter
+import pandas as pd
+
+
+# DATAC_ACQUISITION_SETTINGS
+
+
+def read_acquisition(path, row_limit=None):
+    """Read the channel headers and samples from a DATAC acquisition."""
+    if path.suffix.casefold() == ".xlsx":
+        sheet = pd.read_excel(path, sheet_name="Datac", header=None, dtype=object, keep_default_na=False)
+        headers = (tuple(row) for row in sheet.iloc[:, :2].itertuples(index=False, name=None))
+        for index, header in enumerate(headers):
+            if header in DATA_HEADERS:
+                labels = sheet.iloc[index, 2:].tolist()
+                while labels and labels[-1] == "":
+                    labels.pop()
+                end = None if row_limit is None else index + 1 + row_limit
+                return labels, sheet.iloc[index + 1:end, :len(labels) + 2]
+    else:
+        with path.open(encoding="utf-8-sig", newline="") as stream:
+            for row in csv.reader(stream):
+                if tuple(row[:2]) in DATA_HEADERS:
+                    labels = row[2:]
+                    data = pd.read_csv(stream, header=None, names=range(len(row)),
+                                       dtype=str, keep_default_na=False, nrows=row_limit)
+                    return labels, data
+    raise ValueError(f"No DATAC measurements found in {path}")
+
+
+def numeric(column):
+    """Convert an acquisition column to numbers, accepting decimal commas and points."""
+    return pd.to_numeric(column.astype(str).str.replace(",", ".", regex=False), errors="coerce")
+
+
+def input_path(filename):
+    """Validate and expand a CSV or XLSX path provided through the command line."""
+    path = Path(filename).expanduser()
+    if path.suffix.casefold() not in (".csv", ".xlsx"):
+        raise argparse.ArgumentTypeError("expected a DATAC .csv or .xlsx file")
+    return path
+
+
+def channel_label(label):
+    """Prepare a channel name for Matplotlib and retain invalid formulas as literal text."""
+    normalized = re.sub(r"(?<!\\)\$\$(.+?)(?<!\\)\$\$", r"$\1$", label)
+    if "$" in normalized:
+        try:
+            MathTextParser("path").parse(normalized)
+        except ValueError:
+            return re.sub(r"(?<!\\)\$", lambda _: r"\$", label)
+    return normalized
+
+
+def alternate_curves(labels, data, palette):
+    """Match unambiguous channel styles and rescale the readings in the supplied acquisition."""
+    original_counts = Counter(ORIGINAL_CHANNELS)
+    input_counts = Counter(labels)
+    styles = {
+        ORIGINAL_CHANNELS[curve["column"] - 2]: curve for curve in CURVES
+        if original_counts[ORIGINAL_CHANNELS[curve["column"] - 2]] == 1
+        and input_counts[ORIGINAL_CHANNELS[curve["column"] - 2]] == 1
+    }
+    used_colors = {curve["color"] for curve in styles.values()}
+    colors = cycle([color for color in palette if color not in used_colors] or palette)
+    for column, header in enumerate(labels, start=2):
+        values = numeric(data.iloc[:, column])
+        finite_values = values[values.abs() < float("inf")]
+        peak = finite_values.abs().max() if not finite_values.empty else 0
+        exponent = floor(log10(peak)) if SCALE_ENABLED and peak else 0
+        label = header or f"Channel {column - 1}"
+        if SCALE_ENABLED:
+            factor = "×1" if exponent == 0 else "×10"
+            if exponent not in (0, 1):
+                factor += str(exponent).translate(str.maketrans("-0123456789", "⁻⁰¹²³⁴⁵⁶⁷⁸⁹"))
+            label = f"{label} ({factor})"
+        style = styles.get(header)
+        if style is None:
+            style = dict(color=next(colors), linestyle="-", marker="o", width=1.5, marker_size=5.25)
+        yield values, {**style, "label": channel_label(label), "exponent": exponent}
+
+
+class DecimalFormatter(ScalarFormatter):
+    """Apply the graph decimal separator to Matplotlib axis values."""
+    def __call__(self, value, position=None):
+        """Format a tick value with the chosen decimal separator."""
+        return super().__call__(value, position).replace(".", DECIMAL_SEPARATOR)
+
+    def format_data_short(self, value):
+        """Use the same decimal separator when Matplotlib displays a coordinate."""
+        return super().format_data_short(value).replace(".", DECIMAL_SEPARATOR)
+
+
+IMAGE_FILTERS = {
+    "PNG image (*.png)": ".png",
+    "JPEG image (*.jpg)": ".jpg",
+    "PDF document (*.pdf)": ".pdf",
+    "SVG image (*.svg)": ".svg",
+}
+
+
+def image_path(filename):
+    """Validate that the destination has an extension supported by the image export."""
+    path = Path(filename).expanduser()
+    if path.suffix.casefold() not in IMAGE_FILTERS.values():
+        raise argparse.ArgumentTypeError("expected a path ending in .png, .jpg, .pdf or .svg")
+    return path
+
+
+def choose_input_path():
+    """Open a file dialog for a DATAC CSV or XLSX acquisition."""
+    try:
+        from PySide6.QtWidgets import QApplication, QFileDialog
+    except ImportError as exc:
+        raise RuntimeError("The open dialog requires PySide6. Use --input FILE to specify a path.") from exc
+
+    app = QApplication.instance() or QApplication(["DATAC graph"])
+    directory = DATA_FILE.parent if DATA_FILE.parent.is_dir() else Path.cwd()
+    filename, _ = QFileDialog.getOpenFileName(
+        None, "Open acquisition", str(directory), "DATAC acquisitions (*.csv *.xlsx)",
+    )
+    return input_path(filename) if filename else None
+
+
+def choose_image_path(data_file):
+    """Open a save dialog with a name derived from the current input file."""
+    try:
+        from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
+    except ImportError as exc:
+        raise RuntimeError("The save dialog requires PySide6. Use --save FILE to save directly.") from exc
+
+    app = QApplication.instance() or QApplication(["DATAC graph"])
+    stem = data_file.stem.removesuffix("_data") or data_file.stem
+    suggested = Path.cwd() / f"{stem}_img.png"
+    filename, selected = QFileDialog.getSaveFileName(
+        None, "Save figure", str(suggested), ";;".join(IMAGE_FILTERS),
+    )
+    if not filename:
+        return None
+    path = Path(filename)
+    suffix = IMAGE_FILTERS.get(selected, ".png")
+    if path.name == suggested.name:
+        path = path.with_suffix(suffix)
+    elif not path.suffix:
+        path = path.with_suffix(suffix)
+    if path != Path(filename) and (path.exists() or path.is_symlink()):
+        choice = QMessageBox.question(
+            None, "Replace existing file?", f"The file already exists:\n{path}\n\nReplace it?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+        )
+        if choice != QMessageBox.StandardButton.Yes:
+            return None
+    return image_path(path)
+
+
+def main():
+    """Parse CLI options, rebuild the figure and either display or save it."""
+    parser = argparse.ArgumentParser(description="Reproduce a DATAC graph.")
+    parser.add_argument("-i", "--input", nargs="?", const=True, type=input_path, metavar="FILE",
+                        help="Plot another DATAC CSV or XLSX acquisition. Omit FILE to choose it in a dialog.")
+    parser.add_argument("-s", "--save", nargs="?", const=True, type=image_path, metavar="FILE",
+                        help="Save the graph instead of displaying it. Omit FILE to choose it in a dialog.")
+    args = parser.parse_args()
+    data_file = args.input if args.input is not None else DATA_FILE
+    output = args.save
+    try:
+        if data_file is True:
+            data_file = choose_input_path()
+            if data_file is None:
+                return
+        if output is True:
+            output = choose_image_path(data_file)
+            if output is None:
+                return
+    except (RuntimeError, argparse.ArgumentTypeError) as exc:
+        parser.error(str(exc))
+    if output is not None:
+        matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    try:
+        labels, data = read_acquisition(data_file, ROW_COUNT if args.input is None else None)
+    except (OSError, ValueError, ImportError) as exc:
+        parser.error(str(exc))
+    if args.input is None and tuple(labels) != ORIGINAL_CHANNELS:
+        parser.error("The original channel headers have changed. Use --input to adapt to the current file.")
+    if not labels or data.empty:
+        parser.error(f"No channel samples found in {data_file}")
+    time = numeric(data.iloc[:, 1]) * 60 / SECONDS_PER_UNIT
+    figure, axes = plt.subplots(figsize=FIGURE_SIZE, layout="constrained")
+    figure.patch.set_facecolor(BACKGROUND)
+    axes.set_facecolor(BACKGROUND)
+    if args.input is None:
+        curves = ((numeric(data.iloc[:, curve["column"]]), curve) for curve in CURVES)
+    else:
+        palette = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+        curves = alternate_curves(labels, data, palette)
+    for values, curve in curves:
+        exponent = curve["exponent"]
+        if exponent < -323:
+            values = values * 1e308 * 1e16
+        elif exponent:
+            values = values / 10.0 ** exponent
+        axes.plot(time, values, label=curve["label"], color=curve["color"],
+                  linestyle=curve["linestyle"], marker=curve["marker"],
+                  linewidth=curve["width"], markersize=curve["marker_size"])
+    axes.set(xlabel=X_LABEL, ylabel=Y_LABEL)
+    if args.input is None or not AUTO_RANGE[0]:
+        axes.set_xlim(X_LIMITS)
+    else:
+        axes.set_xlim(left=0)
+    if args.input is None or not AUTO_RANGE[1]:
+        axes.set_ylim(Y_LIMITS)
+    axes.tick_params(colors=FOREGROUND, labelsize=13)
+    axes.xaxis.label.set_fontsize(15)
+    axes.yaxis.label.set_fontsize(15)
+    for axis in (axes.xaxis, axes.yaxis):
+        formatter = DecimalFormatter(useOffset=False, useLocale=False)
+        formatter.set_scientific(False)
+        axis.set_major_formatter(formatter)
+    axes.xaxis.label.set_color(FOREGROUND)
+    axes.yaxis.label.set_color(FOREGROUND)
+    for spine in axes.spines.values():
+        spine.set_color(FOREGROUND)
+    if SHOW_GRID:
+        axes.grid(color=FOREGROUND, alpha=0.25)
+    if axes.lines:
+        axes.legend(loc="upper left", bbox_to_anchor=(0, -0.16), frameon=False,
+                    labelcolor=FOREGROUND, ncol=LEGEND_COLUMNS, fontsize=13)
+    if output is None:
+        plt.show()
+    else:
+        file_format = output.suffix[1:].casefold()
+        if file_format in ("png", "jpg"):
+            figure.savefig(output, format=file_format, dpi=200)
+        else:
+            figure.savefig(output, format=file_format)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,495 @@
+"""Translations for user-facing DATAC text. Internal configuration values stay unchanged."""
+
+from PySide6.QtCore import QLibraryInfo, QObject, QTranslator
+
+_language = "en"
+
+
+class GraphTranslator(QTranslator):
+    """Translate the pyqtgraph menus and export dialog through Qt."""
+    def isEmpty(self):
+        """Advertise that this translator resolves strings dynamically."""
+        return False
+
+    def translate(self, context, source_text, disambiguation=None, n=-1):
+        """Resolve strings for known pyqtgraph contexts and defer the rest to Qt."""
+        if context in ("ViewBox", "PlotItem", "GraphicsScene", "Exporter", "Form", "ExportDialog"):
+            return GRAPH_FRENCH.get(source_text) or FRENCH.get(source_text)
+        return None
+
+
+def configure_language(app, language):
+    """Set the DATAC locale and replace the associated Qt translators."""
+    global _language
+    _language = language
+    if app is None:
+        return
+    for previous in getattr(app, "_datac_translators", ()):
+        app.removeTranslator(previous)
+        previous.deleteLater()
+    app._datac_translators = []
+    if language == "fr":
+        translator = QTranslator(app)
+        directory = QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
+        if translator.load("qtbase_fr", directory):
+            app.installTranslator(translator)
+            app._datac_translators.append(translator)
+        graph_translator = GraphTranslator(app)
+        app.installTranslator(graph_translator)
+        app._datac_translators.append(graph_translator)
+
+
+def tr(text, *, language=None, **values):
+    """Translate a source string and substitute named placeholders."""
+    if (language or _language) == "fr":
+        text = FRENCH.get(text, text)
+    return text.format(**values) if values else text
+
+
+def current_language():
+    """Return the active interface language code."""
+    return _language
+
+
+def bind_text(widget, source, setter="setText", **values):
+    """Set a Qt text property and retain its source for live retranslation."""
+    bindings = getattr(widget, "_datac_text_bindings", None)
+    if bindings is None:
+        bindings = widget._datac_text_bindings = {}
+    bindings[setter] = (source, values)
+    getattr(widget, setter)(tr(source, **values))
+    return widget
+
+
+def bind_choices(combo, choices):
+    """Populate a combo box with translated labels and stable item data."""
+    combo._datac_choices = tuple(choices)
+    for source, value in combo._datac_choices:
+        combo.addItem(tr(source), value)
+
+
+def retranslate_widgets(root):
+    """Refresh the bound labels and combo items in an existing QObject tree."""
+    for widget in (root, *root.findChildren(QObject)):
+        for setter, (source, values) in getattr(widget, "_datac_text_bindings", {}).items():
+            getattr(widget, setter)(tr(source, **values))
+        for index, (source, _) in enumerate(getattr(widget, "_datac_choices", ())):
+            widget.setItemText(index, tr(source))
+
+
+FRENCH = {
+    "File": "Fichier",
+    "About": "À propos",
+    "&Save configuration": "&Enregistrer la configuration",
+    "&Load Configuration": "&Charger la configuration",
+    "Settings": "Paramètres",
+    "Language": "Langue",
+    "Appearance": "Apparence",
+    "Auto": "Auto",
+    "Light": "Clair",
+    "Dark": "Sombre",
+    "Preview": "Aperçu",
+    "Acquisition files": "Fichiers d’acquisition",
+    "Output folder": "Dossier de destination",
+    "Choose folder…": "Choisir un dossier…",
+    "Choose an acquisition folder": "Choisir un dossier pour les acquisitions",
+    "Filename template": "Modèle de nom de fichier",
+    "File format": "Format de fichier",
+    "Decimal separator": "Séparateur décimal",
+    "Preview: {filename}": "Aperçu : {filename}",
+    "Naming codes: %d day, %M month, %A four-digit year, %a two-digit year, %h hour, %m minute, %s second, %% percent sign.": "Codes de nommage : %d jour, %M mois, %A année sur quatre chiffres, %a année sur deux chiffres, %h heure, %m minute, %s seconde, %% signe pour cent.",
+    "On Windows, colons in filenames become hyphens.": "Sous Windows, les deux-points dans les noms de fichier sont remplacés par des tirets.",
+    "Select or enter an output folder.": "Sélectionnez ou saisissez un dossier de destination.",
+    "Enter a filename without a directory.": "Saisissez un nom de fichier sans chemin de dossier.",
+    "Use a valid filename.": "Saisissez un nom de fichier valide.",
+    "Unknown naming code: {code}": "Code de nommage inconnu : {code}",
+    "Clipboard CSV separator (one character)": "Séparateur CSV du presse-papiers (un caractère)",
+    "Invalid separator": "Séparateur incorrect",
+    "Enter one CSV separator character.": "Saisissez un seul caractère valide comme séparateur CSV.",
+    "About DATAC": "À propos de DATAC",
+    "Contributors": "Contributeurs",
+    "Device Setup": "Instruments",
+    "Sensors": "Capteurs",
+    "Scan and Data": "Acquisition et données",
+    "Graph": "Graphique",
+    "Acquisition running": "Acquisition en cours",
+    "An acquisition is running. Stop it and close Datac?": "Une acquisition est en cours. L’arrêter et fermer DATAC ?",
+    "No device selected": "Aucun instrument sélectionné",
+    "Select at least one instrument.": "Sélectionnez au moins un instrument.",
+    "Save configuration": "Enregistrer la configuration",
+    "Save acquisition file": "Enregistrer le fichier d’acquisition",
+    "Load acquisition file": "Charger un fichier d’acquisition",
+    "Acquisition files (*.csv *.xlsx)": "Fichiers d’acquisition (*.csv *.xlsx)",
+    "Excel Files (*.xlsx)": "Fichiers Excel (*.xlsx)",
+    "Acquisition file saved to:\n{filename}": "Fichier d’acquisition enregistré dans :\n{filename}",
+    "Choose a different file while the acquisition is recording.": "Choisissez un autre fichier pendant l’enregistrement de l’acquisition.",
+    "Wait for the acquisition to stop before loading a file.": "Attendez l’arrêt de l’acquisition avant de charger un fichier.",
+    "The acquisition columns do not match the configured channels.": "Les colonnes d’acquisition ne correspondent pas aux voies configurées.",
+    "Invalid acquisition data row {row}.": "Ligne de mesures incorrecte : {row}.",
+    "Reading XLSX files requires openpyxl.": "La lecture des fichiers XLSX nécessite openpyxl.",
+    "Could not read the XLSX acquisition: {error}": "Impossible de lire l’acquisition XLSX : {error}",
+    "Export Python code": "Exporter le code Python",
+    "Save the acquisition file before exporting the Python code.": "Enregistrez le fichier d’acquisition avant d’exporter le code Python.",
+    "Python files (*.py)": "Fichiers Python (*.py)",
+    "CSV Files (*.csv)": "Fichiers CSV (*.csv)",
+    "Save failed": "Échec de l’enregistrement",
+    "Saved": "Enregistré",
+    "The previous measurements belong to a different configuration.": (
+        "Les mesures précédentes correspondent à une autre configuration."
+    ),
+    "Configuration saved to:\n{filename}": "Configuration enregistrée dans :\n{filename}",
+    "Detection running": "Détection en cours",
+    "Wait for detection to finish before loading.": "Attendez la fin de la détection avant de charger une configuration.",
+    "Load Configuration": "Charger la configuration",
+    "Load failed": "Échec du chargement",
+    "Acquisition stopping": "Acquisition en cours d’arrêt",
+    "Wait for the acquisition to stop before detecting instruments.": "Attendez l’arrêt de l’acquisition avant de détecter les instruments.",
+    "Wait for the acquisition to stop before checking settings.": "Attendez l’arrêt de l’acquisition avant de vérifier les paramètres.",
+    "Instrument found at another address": "Instrument trouvé à une autre adresse",
+    "Use {model} at {port} in place of {previous}?": "Utiliser {model} à l’adresse {port} à la place de {previous} ?",
+    "RS-232 settings differ": "Les paramètres RS-232 diffèrent",
+    "Reconnect the instruments and click Detect in Device Setup.": "Reconnectez les instruments et cliquez sur Détecter dans l’onglet Instruments.",
+    "Unavailable instruments:": "Instruments indisponibles :",
+    "Instrument verification": "Vérification des instruments",
+    "Check RS-232 settings": "Vérifier les paramètres RS-232",
+    "Detected → saved:": "Détecté → enregistré :",
+    "Detected → selected:": "Détecté → sélectionné :",
+    "Set the values on the right on the instrument's front panel, then click Check settings in Device Setup.": "Réglez les valeurs de droite en façade, puis cliquez sur Vérifier les paramètres dans l’onglet Instruments.",
+    "{instrument} answered with different settings.": "{instrument} a répondu avec des paramètres différents.",
+    "To use the selected settings, set the values on the right on the instrument's front panel, then retry.": "Pour utiliser les paramètres sélectionnés, réglez les valeurs de droite en façade puis réessayez.",
+    "Could not verify the configured instrument at {port}.": "Impossible de vérifier l’instrument configuré à l’adresse {port}.",
+    "Selected settings: {settings}": "Paramètres sélectionnés : {settings}",
+    "Check the connection and match the selected settings on the front panel.": "Vérifiez la connexion et réglez les paramètres sélectionnés en façade.",
+    "Not selected": "Non sélectionné",
+    "Selected (config ready)": "Sélectionné (configuration prête)",
+    "IDN: (unknown)": "IDN : (inconnu)",
+    "Match these settings to the instrument's front panel.": "Faites correspondre ces paramètres à ceux de la façade de l’instrument.",
+    "Check settings": "Vérifier les paramètres",
+    "Instrument unavailable. Reconnect it and click Detect.": "Instrument indisponible. Reconnectez-le et cliquez sur Détecter.",
+    "Configure and connect to instruments": "Configurer les instruments et s’y connecter",
+    "Detect": "Détecter",
+    "Available devices": "Instruments disponibles",
+    "Select": "Sélectionner",
+    "Deselect": "Désélectionner",
+    "Configuration of selected devices": "Configuration des instruments sélectionnés",
+    "No devices detected.": "Aucun instrument détecté.",
+    "Device not recognized (no driver/UI schema). Cannot be selected.": "Instrument non reconnu (pilote ou configuration indisponible). Sélection impossible.",
+    " (unrecognized)": " (non reconnu)",
+    "USB/LAN connection. No serial settings required.": "Connexion USB/LAN. Aucun réglage série nécessaire.",
+    "Scanning is unavailable for {model} on {port}.": "Le balayage n’est pas disponible pour {model} sur {port}.",
+    "Channel {channel} does not match the installed module ({module}).": (
+        "La voie {channel} ne correspond pas au module installé ({module})."
+    ),
+    "Pt100 (α = 0.00385)": "Pt100 (α = 0,00385)",
+    "Pt1000 (α = 0.00385)": "Pt1000 (α = 0,00385)",
+    "Thermistor (4-wire)": "Thermistance 4 fils",
+    "Capacitance": "Capacité",
+    "Diode": "Diode",
+    "DAC sense": "Mesure de retour du CNA",
+    "Fixed": "Fixe",
+    "1 V DC": "1 V CC",
+    "Unsupported instrument model {model}.": "Modèle d’instrument non pris en charge : {model}.",
+    "Invalid {setting} for {port}.": "Paramètre {setting} incorrect pour {port}.",
+    "Detection is already running.": "Une détection est déjà en cours.",
+    "Detection error": "Erreur de détection",
+    "Device not recognized": "Instrument non reconnu",
+    "This device is not recognized (no class/UI schema).\nSelection is not possible.": "Cet instrument n’est pas reconnu (pilote ou configuration indisponible).\nSélection impossible.",
+    "Baudrate": "Débit en bauds",
+    "Data Bits": "Bits de données",
+    "Data bits": "Bits de données",
+    "Parity": "Parité",
+    "Stop bits": "Bits d’arrêt",
+    "Flow control": "Contrôle de flux",
+    "None": "Aucun",
+    "Even": "Paire",
+    "Odd": "Impaire",
+    "Instrument": "Instrument",
+    "Instrument name": "Nom de l’instrument",
+    "Channel number": "Numéro de voie",
+    "Channel name": "Nom de voie",
+    "Number": "Numéro",
+    "Name": "Nom",
+    "Channel": "Voie",
+    "Scan": "Balayer",
+    "Function": "Fonction",
+    "Range": "Gamme",
+    "Unit": "Unité",
+    "Scale": "Échelle",
+    "Measurement": "Mesure",
+    "Scaling (ax²+bx+c)": "Correction (ax²+bx+c)",
+    "Unit text": "Unité",
+    "Value": "Valeur",
+    "DC Volts": "Tension continue",
+    "AC Volts": "Tension alternative",
+    "DC Current": "Courant continu",
+    "AC Current": "Courant alternatif",
+    "Frequency": "Fréquence",
+    "Resistance": "Résistance 2 fils",
+    "Resistance (4-wire)": "Résistance 4 fils",
+    "Period": "Période",
+    "Thermocouple": "Thermocouple",
+    "RTD (2-wire)": "RTD 2 fils",
+    "RTD (4-wire)": "RTD 4 fils",
+    "Thermistor": "Thermistance",
+    "α = 0.00385": "α = 0,00385",
+    "α = 0.00391": "α = 0,00391",
+    "2.252 kΩ": "2,252 kΩ",
+    "Read": "Lecture",
+    "Read and reset": "Lecture et remise à zéro",
+    "Channel {sense} is used by 4-wire channel {source}. Uncheck Scan for channel {sense}.": (
+        "La voie {sense} est utilisée par la voie {source} en 4 fils. "
+        "Décochez Scan pour la voie {sense}."
+    ),
+    "Temperature": "Température",
+    "Digital Input": "Entrée numérique",
+    "Totalizer": "Totalisateur",
+    "Stop the acquisition in Scan and Data before editing sensors.": "Arrêtez l’acquisition dans Acquisition et données avant de modifier les capteurs.",
+    "Cannot paste CSV": "Impossible de coller le CSV",
+    "The CSV selection does not fit in the table.": "La sélection CSV dépasse les limites du tableau.",
+    "Invalid {column} value \"{value}\" on channel {channel}.": "Valeur \"{value}\" incorrecte pour {column} sur la voie {channel}.",
+    "Invalid numeric coefficient \"{value}\".": "Coefficient numérique incorrect : \"{value}\".",
+    "Expand or collapse instrument channels": "Déplier ou replier les voies de l’instrument",
+    "Could not read the instrument's channels.": "Impossible de lire les voies de l’instrument.",
+    "Could not read modules in slots {slots}.": "Impossible de lire les modules aux emplacements {slots}.",
+    "No scannable channels detected.": "Aucune voie à balayer n’a été détectée.",
+    "Select instruments in Device Setup to configure their channels.": "Sélectionnez des instruments dans l’onglet Instruments pour configurer leurs voies.",
+    "The instrument returned an incomplete identification response.": "L’instrument a renvoyé une identification incomplète.",
+    "Different instrument responded ({model}, {serial}).": "Un autre instrument a répondu ({model}, {serial}).",
+    "Check that the RS-232 settings in Device Setup match the instrument.": "Vérifiez que les paramètres RS-232 dans l’onglet Instruments correspondent à ceux de la centrale.",
+    "Could not verify the instruments for the checked channels:": "Impossible de vérifier les instruments des voies cochées :",
+    "Reconnect them and click Detect in Device Setup, or uncheck their channels in Sensors.": "Reconnectez-les et cliquez sur Détecter dans Instruments, ou décochez leurs voies dans Capteurs.",
+    "Could not configure {port}: {error}": "Impossible de configurer {port} : {error}",
+    "Start": "Début",
+    "End": "Fin",
+    "Immediately": "Immédiatement",
+    "Manual": "Manuel",
+    "Never": "Jamais",
+    "Fastest": "Au plus vite",
+    "Scan interval": "Intervalle de balayage",
+    "Start acquisition": "Lancer l’acquisition",
+    "Stop acquisition": "Arrêter l’acquisition",
+    "Pause acquisition": "Mettre l’acquisition en pause",
+    "Resume acquisition": "Reprendre l’acquisition",
+    "Reconnect an instrument and click Detect in Device Setup": "Reconnectez un instrument et cliquez sur Détecter dans l’onglet Instruments",
+    "Acquisition will start once the current scan stops": "L’acquisition démarrera après l’arrêt du balayage en cours",
+    "Start once the current scan stops": "Démarrer après l’arrêt du balayage en cours",
+    "{field} value": "Valeur — {field}",
+    "{field} unit": "Unité — {field}",
+    "{instrument} did not respond with the saved settings.": "{instrument} n’a pas répondu avec les paramètres enregistrés.",
+    "Saved: {value}": "Enregistré : {value}",
+    "Detected: {value}": "Détecté : {value}",
+    "Use the detected settings and update Device Setup, or change the settings on the instrument's front panel and retry with the saved settings.": "Utilisez les paramètres détectés pour mettre à jour l’onglet Instruments, ou modifiez les paramètres en façade et réessayez avec les valeurs enregistrées.",
+    "Use detected settings": "Utiliser les paramètres détectés",
+    "Retry saved settings": "Réessayer les paramètres enregistrés",
+    "Acquisition failed": "Échec de l’acquisition",
+    "The acquisition filename points to a directory.": "Le nom du fichier d’acquisition désigne un dossier.",
+    "XLSX recording": "Enregistrement XLSX",
+    "To keep recording efficient, DATAC writes each measurement to a temporary CSV file. It generates the XLSX workbook when the acquisition ends.": (
+        "Pour limiter le temps d’écriture pendant l’acquisition, DATAC enregistre chaque mesure dans "
+        "un fichier CSV temporaire. Le classeur XLSX est généré à la fin de l’acquisition."
+    ),
+    "XLSX recording requires openpyxl. Install it or select CSV in Settings.": "L’enregistrement XLSX nécessite openpyxl. Installez-le ou choisissez CSV dans Paramètres.",
+    "Could not save acquisition file {path}: {error}": "Impossible d’enregistrer le fichier d’acquisition {path} : {error}",
+    "Recovery journal: {path}": "Journal de récupération : {path}",
+    "Time ({unit})": "Temps ({unit})",
+    "Normalized value": "Valeur normalisée",
+    "Grid": "Grille",
+    "Background": "Fond",
+    "Time unit": "Unité de temps",
+    "Save image": "Enregistrer l’image",
+    "Save graph": "Enregistrer le graphique",
+    "Show": "Afficher",
+    "Color": "Couleur",
+    "Marker": "Marqueur",
+    "Linestyle": "Style de trait",
+    "PNG image (*.png)": "Image PNG (*.png)",
+    "JPEG image (*.jpg *.jpeg)": "Image JPEG (*.jpg *.jpeg)",
+    "PDF document (*.pdf)": "Document PDF (*.pdf)",
+    "SVG image (*.svg)": "Image SVG (*.svg)",
+    "Replace existing image?": "Remplacer l’image existante ?",
+    "Replace existing file?": "Remplacer le fichier existant ?",
+    "The file already exists:\n{path}\n\nReplace it?": "Le fichier existe déjà :\n{path}\n\nLe remplacer ?",
+    "Graph export failed": "Échec de l’export du graphique",
+    "Could not encode the graph image.": "Impossible d’encoder l’image du graphique.",
+    "Could not render the graph.": "Impossible de produire le rendu du graphique.",
+    "Normalized value = measured value ÷ this factor": "Valeur normalisée = valeur mesurée ÷ ce facteur",
+    "Show {label}": "Afficher {label}",
+    "Color for {label}": "Couleur de {label}",
+    "Choose curve color": "Choisir la couleur de la courbe",
+    "Marker for {label}": "Marqueur de {label}",
+    "Linestyle for {label}": "Style de trait de {label}",
+    "Solid": "Continu",
+    "Dashed": "Tireté",
+    "Dotted": "Pointillé",
+    "Dash-dot": "Mixte",
+    "Circle": "Cercle",
+    "Square": "Carré",
+    "Triangle": "Triangle",
+    "Diamond": "Losange",
+    "Cross": "Croix",
+    "Plus": "Plus",
+    "Star": "Étoile",
+    "Choose hue and saturation": "Choisir la teinte et la saturation",
+    "Recent colors": "Couleurs récentes",
+    "Brightness": "Luminosité",
+    "Apply": "Appliquer",
+    "Entire Scene": "Figure entière",
+    "ViewBox": "Zone de tracé",
+    "Plot": "Graphique",
+    "Reset plot view": "Réinitialiser la vue du graphique",
+    "Blue": "Bleu",
+    "Orange": "Orange",
+    "Green": "Vert",
+    "Red": "Rouge",
+    "Purple": "Pourpre",
+    "Brown": "Brun",
+    "Pink": "Rose",
+    "Gray": "Gris",
+    "Olive": "Olive",
+    "Cyan": "Cyan",
+    "White": "Blanc",
+    "Pearl gray": "Gris perle",
+    "Silver": "Argent",
+    "Slate gray": "Gris ardoise",
+    "Charcoal": "Gris charbon",
+    "Black": "Noir",
+    "Ice blue": "Bleu glacier",
+    "Sky blue": "Bleu ciel",
+    "Cornflower blue": "Bleu bleuet",
+    "Royal blue": "Bleu royal",
+    "Deep blue": "Bleu profond",
+    "Navy": "Bleu marine",
+    "Turquoise": "Turquoise",
+    "Teal": "Sarcelle",
+    "Mint": "Vert menthe",
+    "Lime": "Vert citron",
+    "Forest green": "Vert forêt",
+    "Pine green": "Vert sapin",
+    "Lemon yellow": "Jaune citron",
+    "Gold": "Or",
+    "Peach": "Pêche",
+    "Coral": "Corail",
+    "Burgundy": "Bordeaux",
+    "Magenta": "Magenta",
+    "Lavender": "Lavande",
+    "Violet": "Violet",
+    "Invalid channel or function for channel {channel}.": "Voie ou fonction incorrecte pour la voie {channel}.",
+    "Invalid range for channel {channel}.": "Gamme incorrecte pour la voie {channel}.",
+    "Channel {channel} requires numeric coefficients with a decimal point.": "Les coefficients de la voie {channel} doivent être numériques, avec un point décimal.",
+    "Expected a Datac configuration file.": "Un fichier de configuration DATAC est attendu.",
+    "Invalid device header.": "En-tête des instruments incorrect.",
+    "Invalid device row at line {line}.": "Instrument incorrect à la ligne {line}.",
+    "Missing or duplicate device at line {line}.": "Instrument manquant ou en double à la ligne {line}.",
+    "The configuration contains no instruments.": "La configuration ne contient aucun instrument.",
+    "Invalid channel header.": "En-tête des voies incorrect.",
+    "Invalid channel row at line {line}.": "Voie incorrecte à la ligne {line}.",
+    "Invalid or duplicate channel at line {line}.": "Voie incorrecte ou en double à la ligne {line}.",
+    "Scan list and trigger settings": "Liste de balayage et paramètres de déclenchement",
+    "Channel {number} ({function}, {measurement_range})": "Voie {number} ({function}, {measurement_range})",
+    "Expected {count} configured channels, instrument reports {actual}.": "{count} voies configurées attendues, l’instrument en signale {actual}.",
+    "Expected {count} readings, received {actual}.": "{count} mesures attendues, {actual} reçues.",
+    "{model} did not complete the scan within 30 seconds.": "Le {model} n’a pas terminé le balayage dans les 30 secondes.",
+    "Scanning is unavailable for {model}.": "Le balayage n’est pas disponible pour {model}.",
+    "Serial port access denied: {ports}": "Accès refusé aux ports série : {ports}",
+    "{baud} baud, {bits} data bits, {parity}, {stop} stop bit(s), {flow}": "{baud} bauds, {bits} bits de données, parité {parity}, {stop} bit(s) d’arrêt, {flow}",
+}
+
+
+GRAPH_FRENCH = {
+    "ViewBox options": "Options d’affichage",
+    "View All": "Tout afficher",
+    "axis": "axe",
+    "Mouse Mode": "Mode de la souris",
+    "3 button": "3 boutons",
+    "1 button": "1 bouton",
+    "Plot Options": "Options du tracé",
+    "Transforms": "Transformations",
+    "Downsample": "Sous-échantillonnage",
+    "Average": "Moyenne",
+    "Alpha": "Opacité",
+    "Points": "Points",
+    "Export...": "Exporter…",
+    "Export": "Exporter",
+    "Item to export:": "Élément à exporter :",
+    "Export format": "Format d’export",
+    "Export options": "Options d’export",
+    "Close": "Fermer",
+    "Copy": "Copier",
+    "Link Axis:": "Lier l’axe :",
+    "Invert Axis": "Inverser l’axe",
+    "Mouse Enabled": "Activer la souris",
+    "Visible Data Only": "Données visibles seulement",
+    "Auto Pan Only": "Déplacement automatique uniquement",
+    "Clip to View": "Limiter à la zone visible",
+    "Max Traces:": "Nombre maximal de courbes :",
+    "Peak": "Pics",
+    "Forget hidden traces": "Retirer les courbes masquées de la mémoire",
+    "Mean": "Moyenne",
+    "Subsample": "Prendre un point sur N",
+    "Log X": "X logarithmique",
+    "Log Y": "Y logarithmique",
+    "Y vs. Y'": "Y en fonction de Y′",
+    "Power Spectrum (FFT)": "Spectre de puissance (FFT)",
+    "Subtract Mean": "Soustraire la moyenne",
+    "Show X Grid": "Afficher la grille X",
+    "Show Y Grid": "Afficher la grille Y",
+    "Opacity": "Opacité",
+    "separator": "Séparateur",
+    "precision": "Précision",
+    "columnMode": "Disposition des colonnes",
+    "width": "Largeur",
+    "height": "Hauteur",
+    "antialias": "Anticrénelage",
+    "background": "Fond",
+    "invertValue": "Inverser les valeurs",
+    "scaling stroke": "Mise à l’échelle des traits",
+    "Print Document": "Imprimer le document",
+    "Scalable Vector Graphics": "Image vectorielle SVG",
+    "Image File": "Fichier image",
+    "Image File (PNG, TIF, JPG, ...)": "Fichier image (PNG, TIF, JPG…)",
+    "Scalable Vector Graphics (SVG)": "Image vectorielle (SVG)",
+    "CSV of original plot data": "CSV des données d’origine",
+    "HDF5 Export: plot (x,y)": "Export HDF5 des données (x, y)",
+    "Matplotlib Window": "Fenêtre Matplotlib",
+    "Printer": "Imprimante",
+    "<html><head/><body><p>Links this axis with another view. When linked, both views will display the same data range.</p></body></html>":
+        "Lie cet axe à une autre vue pour afficher les mêmes limites.",
+    "<html><head/><body><p>Percent of data to be visible when auto-scaling. It may be useful to decrease this value for data with spiky noise.</p></body></html>":
+        "Pourcentage des données visibles en échelle automatique. Diminuez-le pour atténuer l’effet des pics de bruit.",
+    "<html><head/><body><p>Automatically resize this axis whenever the displayed data is changed.</p></body></html>":
+        "Ajuste automatiquement l’axe quand les données affichées changent.",
+    "<html><head/><body><p>Set the range for this axis manually. This disables automatic scaling. </p></body></html>":
+        "Définit manuellement les limites de l’axe et désactive l’ajustement automatique.",
+    "<html><head/><body><p>Minimum value to display for this axis.</p></body></html>":
+        "Valeur minimale affichée sur l’axe.",
+    "<html><head/><body><p>Maximum value to display for this axis.</p></body></html>":
+        "Valeur maximale affichée sur l’axe.",
+    "<html><head/><body><p>Inverts the display of this axis. (+y points downward instead of upward)</p></body></html>":
+        "Inverse le sens de l’axe.",
+    "<html><head/><body><p>Enables mouse interaction (panning, scaling) for this axis.</p></body></html>":
+        "Active le déplacement et le zoom à la souris sur cet axe.",
+    "<html><head/><body><p>When checked, the axis will only auto-scale to data that is visible along the orthogonal axis.</p></body></html>":
+        "Ajuste les limites à partir des données visibles le long de l’autre axe.",
+    "<html><head/><body><p>When checked, the axis will automatically pan to center on the current data, but the scale along this axis will not change.</p></body></html>":
+        "Centre l’affichage sur les données sans modifier l’échelle de l’axe.",
+    "Display averages of the curves displayed in this plot. The parameter list allows you to choose parameters to average over (if any are available).":
+        "Affiche la moyenne des courbes. La liste permet de choisir les paramètres à moyenner lorsqu’ils sont disponibles.",
+    "Plot only the portion of each curve that is visible. This assumes X values are uniformly spaced.":
+        "Trace uniquement la partie visible de chaque courbe. Les valeurs de X doivent être régulièrement espacées.",
+    "If multiple curves are displayed in this plot, check this box to limit the number of traces that are displayed.":
+        "Limite le nombre de courbes affichées.",
+    "Downsample by drawing a saw wave that follows the min and max of the original data. This method produces the best visual representation of the data but is slower.":
+        "Sous-échantillonne en conservant les minima et maxima. Cette méthode préserve mieux les détails et prend plus de temps.",
+    'If multiple curves are displayed in this plot, check "Max Traces" and set this value to limit the number of traces that are displayed.':
+        "Cochez Nombre maximal de courbes, puis saisissez le nombre de courbes à afficher.",
+    "If MaxTraces is checked, remove curves from memory after they are hidden (saves memory, but traces can not be un-hidden).":
+        "Libère la mémoire des courbes masquées, qui ne pourront plus être réaffichées.",
+    "Downsample by taking the mean of N samples.":
+        "Sous-échantillonne en calculant la moyenne de N points.",
+    "Downsample by taking the first of N samples. This method is fastest and least accurate.":
+        "Conserve le premier de N points. Cette méthode est rapide et moins précise.",
+    "Automatically downsample data based on the visible range. This assumes X values are uniformly spaced.":
+        "Adapte le sous-échantillonnage à la zone visible. Les valeurs de X doivent être régulièrement espacées.",
+    "Downsample data before plotting. (plot every Nth sample)":
+        "Sous-échantillonne avant le tracé en prenant un point sur N.",
+}

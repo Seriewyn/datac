@@ -1,2 +1,8 @@
-gpt/*
-datac_env/*
+__pycache__/
+*.pyc
+/datac-env/
+/build/
+/dist/
+/datac-test/
+/datac.spec
+/datac-*.tar.gz

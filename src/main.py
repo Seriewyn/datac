@@ -1,8 +1,30 @@
-from datac.prompt import launch_shell
+# Copyright (C) 2022 The Qt Company Ltd.
+# SPDX-License-Identifier: LicenseRef-Qt-Commercial OR BSD-3-Clause
+"""Launch the DATAC desktop application."""
+
+from __future__ import annotations
+
+
+import sys
+
+from PySide6.QtCore import QStandardPaths
+from PySide6.QtWidgets import QApplication
+from mainwindow import MainWindow
+from ui.appearance import application_icon
+
 
 def main():
-    # Launch api
-    launch_shell()
+    """Create the main window and return the Qt event loop exit code."""
+    app = QApplication(sys.argv)
+    if sys.platform.startswith("linux"):
+        desktop_id = "io.github.seriewyn.datac"
+        if QStandardPaths.locate(QStandardPaths.StandardLocation.ApplicationsLocation, f"{desktop_id}.desktop"):
+            app.setDesktopFileName(desktop_id)
+    app.setWindowIcon(application_icon())
+    window = MainWindow()
+    window.show()
+    return app.exec()
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -1,0 +1,13 @@
+pyvisa
+pyserial
+pyvisa-py
+pyusb
+gpib-ctypes
+zeroconf
+psutil
+PySide6
+pyqtgraph
+numpy
+pandas
+openpyxl
+matplotlib
