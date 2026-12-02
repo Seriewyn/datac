@@ -5,6 +5,21 @@ from PySide6.QtCore import QLocale, QSettings, QStandardPaths
 from localization import current_language
 
 
+FONT_SIZE_KEY = "interface/font_size"
+MIN_FONT_SIZE = 12
+MAX_FONT_SIZE = 22
+DEFAULT_FONT_SIZE = 15
+
+
+def interface_font_size(settings: QSettings) -> int:
+    """Read the saved interface size in logical pixels."""
+    try:
+        size = settings.value(FONT_SIZE_KEY, DEFAULT_FONT_SIZE, type=int)
+    except (TypeError, ValueError):
+        size = DEFAULT_FONT_SIZE
+    return max(MIN_FONT_SIZE, min(MAX_FONT_SIZE, size))
+
+
 def interface_decimal_separator() -> str:
     """Choose the decimal separator for fields displayed in the interface."""
     return "," if current_language() == "fr" else "."

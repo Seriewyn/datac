@@ -85,6 +85,7 @@ FRENCH = {
     "Settings": "Paramètres",
     "Language": "Langue",
     "Appearance": "Apparence",
+    "Font size": "Taille de la police",
     "Auto": "Auto",
     "Light": "Clair",
     "Dark": "Sombre",
@@ -215,6 +216,7 @@ FRENCH = {
     "Range": "Gamme",
     "Unit": "Unité",
     "Scale": "Échelle",
+    "Normalize": "Normaliser",
     "Measurement": "Mesure",
     "Scaling (ax²+bx+c)": "Correction (ax²+bx+c)",
     "Unit text": "Unité",
@@ -267,6 +269,10 @@ FRENCH = {
     "Fastest": "Au plus vite",
     "Scan interval": "Intervalle de balayage",
     "Start acquisition": "Lancer l’acquisition",
+    "No channels selected": "Aucune voie sélectionnée",
+    "In the Sensors tab, check Scan for at least one channel before starting an acquisition.": (
+        "Dans l’onglet Capteurs, cochez la case « Balayer » pour au moins une voie avant de lancer l’acquisition."
+    ),
     "Stop acquisition": "Arrêter l’acquisition",
     "Pause acquisition": "Mettre l’acquisition en pause",
     "Resume acquisition": "Reprendre l’acquisition",

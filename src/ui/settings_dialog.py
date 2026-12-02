@@ -5,7 +5,7 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFormLayout, QFrame, QHBoxLayout,
-    QLabel, QLineEdit, QPushButton, QToolButton, QWidget,
+    QLabel, QLineEdit, QPushButton, QSlider, QToolButton, QWidget,
 )
 
 from acquisition.files import acquisition_filename, acquisition_template
@@ -14,7 +14,7 @@ from ui.file_dialog import choose_file
 from ui.file_icons import file_dialog_icon
 from localization import tr
 from ui.messages import MessageBox
-from preferences import dialog_directory
+from preferences import FONT_SIZE_KEY, MAX_FONT_SIZE, MIN_FONT_SIZE, dialog_directory, interface_font_size
 
 
 class SettingsDialog(QDialog):
@@ -36,6 +36,18 @@ class SettingsDialog(QDialog):
         self.theme = self._combo([(tr("Auto"), "auto"), (tr("Light"), "light"), (tr("Dark"), "dark")],
                                  "interface/theme", "auto")
         form.addRow(tr("Appearance"), self.theme)
+
+        font_row = QHBoxLayout()
+        self.font_size = QSlider(Qt.Orientation.Horizontal)
+        self.font_size.setRange(MIN_FONT_SIZE, MAX_FONT_SIZE)
+        self.font_size.setValue(interface_font_size(settings))
+        font_value = QLabel(f"{self.font_size.value()} px")
+        self.font_size.valueChanged.connect(lambda size: font_value.setText(f"{size} px"))
+        font_label = QLabel(tr("Font size"))
+        font_label.setBuddy(self.font_size)
+        font_row.addWidget(self.font_size, stretch=1)
+        font_row.addWidget(font_value)
+        form.addRow(font_label, font_row)
         self._add_separator(form)
 
         folder_row = QWidget()
@@ -167,6 +179,7 @@ class SettingsDialog(QDialog):
             return
         self.settings.setValue("interface/language", self.language.currentData())
         self.settings.setValue("interface/theme", self.theme.currentData())
+        self.settings.setValue(FONT_SIZE_KEY, self.font_size.value())
         self.settings.setValue("acquisition/directory", str(Path(os.path.expanduser(folder)).absolute()))
         self.settings.setValue("acquisition/filename_template", self.template.text().strip())
         self.settings.setValue("acquisition/format", self.file_format.currentData())

@@ -41,11 +41,12 @@ If your instrument is missing from this list, [open an issue](https://github.com
 
 - [Install the prebuilt release on Linux](#install-the-prebuilt-release-linux) to get DATAC in your application menu without installing Python.
 - [Run the prebuilt Windows executable](#run-the-prebuilt-executable-windows) to launch DATAC without installing Python.
+- [Install DATAC on Windows](#install-datac-on-windows) to add a Start menu shortcut and a Windows uninstall entry.
 - [Set up and run from source](#set-up-and-run-from-source) on Windows, macOS or Linux.
 
 ### Install the prebuilt release (Linux)
 
-Download the archive for your CPU architecture from [GitHub Releases](https://github.com/Seriewyn/datac/releases). Extract it, open a terminal in the extracted folder, and run:
+Extract the standalone archive for your CPU architecture, open a terminal in the extracted folder, and run:
 
 ```sh
 sh install.sh
@@ -55,7 +56,13 @@ Search for **DATAC** in your application menu. Installation is per user and requ
 
 ### Run the prebuilt executable (Windows)
 
-If a Windows build is available, download the `DATAC-v…-windows-x86_64.exe` asset from [GitHub Releases](https://github.com/Seriewyn/datac/releases) and double-click it in File Explorer. The executable is portable and includes Python and DATAC's Python dependencies. Check the [instrument connection requirements](#instrument-connection-requirements) for any drivers needed on your computer.
+Double-click the portable `DATAC.exe` in File Explorer. It includes Python and DATAC's Python dependencies and can run from a folder of your choice. See [Build the portable executable](#build-the-portable-executable) to create it locally.
+
+### Install DATAC on Windows
+
+Run `DATAC-Setup-<version>-windows-x86_64.exe` and follow the installer. Launch **DATAC** from the Start menu. To uninstall, find **DATAC** under **Settings → Apps → Installed apps**. See [Create the Windows installer with Inno Setup](#create-the-windows-installer-with-inno-setup) to build the installer locally.
+
+Both Windows options may require separate instrument drivers. Check the [instrument connection requirements](#instrument-connection-requirements) for your hardware.
 
 ### Set up and run from source
 
@@ -158,13 +165,14 @@ tar -czf datac-v1.0-linux-x86_64.tar.gz -C dist \
   datac datac.svg datac-48.png install.sh uninstall.sh
 ```
 
-Attach the archive to the corresponding GitHub release. [Managing GitHub releases](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
-
 ### Windows
 
-Build on Windows with a Python interpreter that matches the target architecture. For the `x86_64` release, use 64-bit x86 Python. Complete the [Windows source setup](#set-up-and-run-from-source), then run these commands in PowerShell from the repository root. [PyInstaller options](https://pyinstaller.org/en/stable/usage.html)
+#### Build the portable executable
+
+Complete the [Windows source setup](#set-up-and-run-from-source) on Windows with x86-64 Python. Confirm the virtual environment uses that architecture, then build with PyInstaller from the repository root. [PyInstaller options](https://pyinstaller.org/en/stable/usage.html)
 
 ```powershell
+.\datac-env\Scripts\python.exe -c "import platform, struct; assert platform.machine().upper() in ('AMD64', 'X86_64') and struct.calcsize('P') == 8, 'Use x86-64 Python'"
 .\datac-env\Scripts\python.exe -m pip install PyInstaller
 
 .\datac-env\Scripts\python.exe -m PyInstaller `
@@ -176,11 +184,37 @@ Build on Windows with a Python interpreter that matches the target architecture.
   src/main.py
 ```
 
-Copy `dist\DATAC.exe` outside the repository and run it. Check the icon, connect an instrument, record a short acquisition, and export a Python script. For startup diagnostics, build with `--console` in place of `--windowed` and launch the result from PowerShell.
+PyInstaller writes `dist\DATAC.exe`. Copy it outside the repository and run it to check that it works independently of the source tree. Check the icon, connect an instrument, record a short acquisition, and export a Python script. For startup diagnostics, build with `--console` in place of `--windowed` and launch the result from PowerShell.
 
-Once tested, attach the executable to the corresponding GitHub release. Include the version and architecture in the asset name, for example `DATAC-v1.0-windows-x86_64.exe`.
+#### Create the Windows installer with Inno Setup
 
-If you also want a Start menu shortcut and a Windows uninstall entry, you can wrap the portable executable in a separate installer using [Inno Setup](https://jrsoftware.org/inno-setup/).
+Install [Inno Setup](https://jrsoftware.org/isinfo.php) 6.3 or later and build `dist\DATAC.exe` first. Save the script below as `DATAC.iss` at the repository root, next to `README.md`. Update `AppVersion` and `OutputBaseFilename` for each version and keep `AppId` stable so the installer can recognize earlier installations made with this script. [Inno Setup configuration reference](https://jrsoftware.org/inno-setup/documentation/topic_setupsection.htm)
+
+```ini
+[Setup]
+AppId=DATAC
+AppName=DATAC
+AppVersion=1.0
+DefaultDirName={localappdata}\Programs\DATAC
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+SetupIconFile=src\resources\datac.ico
+UninstallDisplayIcon={app}\DATAC.exe
+OutputDir=dist
+OutputBaseFilename=DATAC-Setup-1.0-windows-x86_64
+WizardStyle=modern
+
+[Files]
+Source: "dist\DATAC.exe"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{autoprograms}\DATAC"; Filename: "{app}\DATAC.exe"; WorkingDir: "{app}"
+```
+
+Open `DATAC.iss` in the Inno Setup Compiler and choose **Build → Compile**. If the compiler is on your PowerShell `PATH`, you can also run `ISCC.exe .\DATAC.iss` from the repository root. The resulting `dist\DATAC-Setup-1.0-windows-x86_64.exe` installs DATAC for the current user without requesting administrator privileges. [Inno Setup installation privileges](https://jrsoftware.org/inno-setup/documentation/topic_setup_privilegesrequired.htm)
+
+Test the installer with a standard Windows account. Launch DATAC from the Start menu, check that it appears under **Settings → Apps → Installed apps**, and verify that uninstalling removes the program and shortcut.
 
 ## User guide
 

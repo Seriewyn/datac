@@ -19,7 +19,7 @@ from ui.file_dialog import choose_file, confirm_file_replacement, confirm_yes_no
 from localization import bind_text, configure_language, current_language, retranslate_widgets, tr
 from ui.messages import MessageBox
 from ui.settings_dialog import SettingsDialog
-from preferences import dialog_directory, remember_dialog_directory
+from preferences import dialog_directory, interface_font_size, remember_dialog_directory
 from tabs.devicetab import DeviceTab
 from tabs.sensorstab import SensorsTab
 from tabs.datatab import DataTab
@@ -40,6 +40,7 @@ class MainWindow(QMainWindow):
         self.settings = QSettings("DATAC", "DATAC")
         configure_language(QApplication.instance(), self.settings.value("interface/language", "en", type=str))
         apply_theme(QApplication.instance(), self.settings.value("interface/theme", "auto", type=str))
+        self._apply_interface_font()
         self.setWindowTitle("Datac")
         self.close_after_acquisition = False
         self.pending_configuration = None
@@ -68,7 +69,8 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.sensors_tab, tr("Sensors"))
         self.tabs.addTab(self.data_tab, tr("Scan and Data"))
         self.tabs.addTab(self.graph_tab, tr("Graph"))
-        self.setMinimumSize(max(800, self.sensors_tab.minimum_table_width() + 12), 600)
+        self.setMinimumHeight(600)
+        self._update_minimum_width()
         self.resize(self.minimumWidth(), min(850, self.screen().availableGeometry().height() - 64))
 
         menu_bar = self.menuBar()
@@ -88,16 +90,37 @@ class MainWindow(QMainWindow):
         bind_text(menu_bar.addAction("", self.show_about), "About")
 
     def show_settings(self) -> None:
-        """Apply accepted preferences and refresh the translated controls and number formats."""
+        """Apply accepted preferences and refresh the interface."""
         dialog = SettingsDialog(self.settings, self)
         if dialog.exec() == dialog.DialogCode.Accepted:
             language = self.settings.value("interface/language", "en", type=str)
-            if language != current_language():
+            font_changed = self._apply_interface_font()
+            if font_changed:
+                self.menuBar().setFont(QApplication.font())
+            language_changed = language != current_language()
+            if language_changed:
                 configure_language(QApplication.instance(), language)
+            if font_changed or language_changed:
                 self._retranslate()
             self.sensors_tab.update_decimal_format()
             self.data_tab.update_decimal_format()
             self.graph_tab.update_graph_language()
+
+    def _apply_interface_font(self) -> bool:
+        """Apply the saved font size before building or refreshing widgets."""
+        font = QApplication.font()
+        size = interface_font_size(self.settings)
+        if font.pixelSize() == size:
+            return False
+        font.setPixelSize(size)
+        QApplication.setFont(font)
+        self.setFont(font)
+        return True
+
+    def _update_minimum_width(self):
+        """Allow the sensor table to scroll if it is wider than the screen."""
+        width = max(800, self.sensors_tab.minimum_table_width() + 12)
+        self.setMinimumWidth(min(width, self.screen().availableGeometry().width()))
 
     def _retranslate(self):
         """Refresh menu actions, tab labels and translated content in place."""
@@ -108,7 +131,7 @@ class MainWindow(QMainWindow):
         self.sensors_tab.retranslate()
         self.data_tab.retranslate()
         self.graph_tab.retranslate()
-        self.setMinimumWidth(max(800, self.sensors_tab.minimum_table_width() + 12))
+        self._update_minimum_width()
 
     def show_about(self) -> None:
         """Display the application version and contributors."""

@@ -235,11 +235,13 @@ class GraphTab(QWidget):
 
         options = QHBoxLayout()
         self.grid_check = bind_text(QCheckBox(), "Grid")
+        self.grid_check.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         self.grid_check.setChecked(self.settings.value("graph/grid", False, type=bool))
         plot.showGrid(x=self.grid_check.isChecked(), y=self.grid_check.isChecked())
         self.grid_check.toggled.connect(self._set_grid_enabled)
         options.addWidget(self.grid_check)
-        self.scale_check = bind_text(QCheckBox(), "Scale")
+        self.scale_check = QCheckBox(self._scale_label())
+        self.scale_check.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         self.scale_check.setChecked(self.settings.value("graph/scale", True, type=bool))
         self._set_value_axis_label()
         self.scale_check.toggled.connect(self._set_scale_enabled)
@@ -315,6 +317,9 @@ class GraphTab(QWidget):
         data_tab.scan_channels_changed.connect(self._set_channels)
         data_tab.dataSignal.connect(self._append_sample)
         self.point_tooltip = ChannelTooltip(self)
+        tooltip_font = self.point_tooltip.font()
+        tooltip_font.setPixelSize(GRAPH_TEXT_SIZE)
+        self.point_tooltip.setFont(tooltip_font)
         self.plotWidget.viewport().installEventFilter(self)
         self.plotWidget.scene().sigMouseMoved.connect(self._show_tooltip)
         scene = self.plotWidget.scene()
@@ -322,19 +327,39 @@ class GraphTab(QWidget):
         scene.contextMenu[0].triggered.connect(self._show_export_options)
         self._apply_palette()
 
+    @staticmethod
+    def _scale_label():
+        """Translate the normalization control independently of the Scale column."""
+        return tr("Normalize") if current_language() == "fr" else tr("Scale")
+
     def _translate_table(self):
         """Update the column labels and per-channel scale tooltip."""
         headers = ("Instrument", "Channel number", "Channel name", "Scale",
                    "Show", "Color", "Marker", "Linestyle")
         self.table.setHorizontalHeaderLabels([tr(header) for header in headers])
-        header = self.table.horizontalHeader()
-        for column, width in ((0, 140), (1, 125), (3, 65), (4, 55), (5, 60), (6, 95), (7, 105)):
-            header.resizeSection(column, max(width, header.sectionSizeHint(column)))
+        self._resize_table_controls()
         for row in range(self.table.rowCount()):
             self.table.item(row, 3).setToolTip(tr("Normalized value = measured value ÷ this factor"))
 
+    def _resize_table_controls(self):
+        """Fit translated headers and the controls shared by every graph row."""
+        controls = {}
+        if self.table.rowCount():
+            controls = {column: self.table.cellWidget(0, column).sizeHint()
+                        for column in range(4, 8)}
+        header = self.table.horizontalHeader()
+        for column, width in ((0, 140), (1, 125), (3, 65), (4, 55), (5, 60), (6, 95), (7, 105)):
+            if column in controls:
+                width = max(width, controls[column].width() + 1)
+            header.resizeSection(column, max(width, header.sectionSizeHint(column)))
+        rows = self.table.verticalHeader()
+        rows.resetDefaultSectionSize()
+        if controls:
+            rows.setDefaultSectionSize(max(rows.defaultSectionSize(), max(size.height() for size in controls.values()) + 1))
+
     def retranslate(self):
         """Refresh graph labels, menus and color controls after an interface language change."""
+        self.scale_check.setText(self._scale_label())
         self._translate_table()
         for row, series in enumerate(self.series):
             button = self.table.cellWidget(row, 5).findChild(QToolButton)
@@ -696,6 +721,7 @@ class GraphTab(QWidget):
 
         if len(channels) - first_row > 1:
             self.table.setSpan(first_row, 0, len(channels) - first_row, 1)
+        self._resize_table_controls()
         self._refresh_legend()
 
     def _add_controls(self, row, series, color):

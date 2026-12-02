@@ -563,6 +563,9 @@ class InstrumentChannels(QWidget):
         for column, label in enumerate(COLUMN_LABELS):
             table.item(1, column).setText(tr(label))
         table.setHorizontalHeaderLabels((tr("Channel number"), *(tr(label) for label in COLUMN_LABELS[1:])))
+        row_height = max(28, table.fontMetrics().height() + 10)
+        table.verticalHeader().setDefaultSectionSize(row_height)
+        table.setFixedHeight(row_height * table.rowCount() + 2 * table.frameWidth())
         self._resize_table_columns()
         table.viewport().update()
 
@@ -594,10 +597,6 @@ class InstrumentChannels(QWidget):
         table.setSizeAdjustPolicy(QTableWidget.SizeAdjustPolicy.AdjustIgnored)
         header = table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
-        row_height = max(28, table.fontMetrics().height() + 10)
-        table.verticalHeader().setDefaultSectionSize(row_height)
-        table.setFixedHeight(row_height * table.rowCount() + 2 * table.frameWidth())
-
         for column, width, label in self.HEADER_GROUPS:
             table.setSpan(0, column, 1, width)
             self._set_label(0, column, tr(label), header=True)

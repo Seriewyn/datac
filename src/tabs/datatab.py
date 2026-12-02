@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 
 from PySide6.QtCore import QEvent, QSettings, QSize, Qt, Signal
+from PySide6.QtGui import QFontInfo
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QDoubleSpinBox, QGridLayout, QHeaderView,
     QLabel, QTableWidget, QTableWidgetItem, QToolButton,
@@ -21,7 +22,7 @@ from acquisition.worker import ScanWorker
 from ui.appearance import action_icon
 from ui.file_dialog import confirm_file_replacement
 from preferences import (
-    decimal_locale, dialog_directory, display_decimal, interface_decimal_separator,
+    DEFAULT_FONT_SIZE, decimal_locale, dialog_directory, display_decimal, interface_decimal_separator,
 )
 from tabs.math_text import ChannelNameDelegate
 from tabs.table_style import style_table
@@ -84,20 +85,18 @@ class DataTab(QWidget):
         controls = QHBoxLayout()
         controls.setSpacing(24)
         self.play_button = QToolButton()
-        self._set_play_icon("play")
-        self.play_button.setEnabled(False)
         bind_text(self.play_button, "Start acquisition", "setToolTip")
         self.play_button.clicked.connect(self._start_acquisition)
         self.stop_button = QToolButton()
-        self.stop_button.setIcon(action_icon(self.palette(), "stop"))
         bind_text(self.stop_button, "Stop acquisition", "setAccessibleName")
         bind_text(self.stop_button, "Stop acquisition", "setToolTip")
         self.stop_button.setEnabled(False)
         self.stop_button.clicked.connect(self.stop_acquisition)
         for button in (self.play_button, self.stop_button):
-            button.setFixedSize(42, 36)
-            button.setIconSize(QSize(18, 18))
             controls.addWidget(button)
+        self._resize_control_buttons()
+        self._set_play_icon("play")
+        self.stop_button.setIcon(action_icon(self.palette(), "stop", self.stop_button.iconSize().width()))
         settings.addLayout(controls, 0, 5, 3, 1)
         layout.addWidget(timing, alignment=Qt.AlignmentFlag.AlignHCenter)
 
@@ -138,16 +137,27 @@ class DataTab(QWidget):
     def _set_play_icon(self, symbol):
         """Set the current Play or Pause icon and its accessible name."""
         self._play_symbol = symbol
-        self.play_button.setIcon(action_icon(self.palette(), symbol))
+        self.play_button.setIcon(action_icon(self.palette(), symbol, self.play_button.iconSize().width()))
         bind_text(self.play_button, "Pause acquisition" if symbol == "pause" else "Start acquisition",
                   "setAccessibleName")
 
+    def _resize_control_buttons(self):
+        """Scale the controls and icons with the interface font."""
+        scale = QFontInfo(self.font()).pixelSize() / DEFAULT_FONT_SIZE
+        icon_size = round(18 * scale)
+        for button in (self.play_button, self.stop_button):
+            button.setFixedSize(round(42 * scale), round(36 * scale))
+            button.setIconSize(QSize(icon_size, icon_size))
+
     def changeEvent(self, event):
-        """Recreate acquisition icons when the palette changes."""
+        """Refresh acquisition controls when the font or palette changes."""
         super().changeEvent(event)
-        if event.type() == QEvent.Type.PaletteChange and hasattr(self, "stop_button"):
-            self._set_play_icon(self._play_symbol)
-            self.stop_button.setIcon(action_icon(self.palette(), "stop"))
+        if (event.type() in (QEvent.Type.FontChange, QEvent.Type.PaletteChange)
+                and hasattr(self, "_play_symbol")):
+            if event.type() == QEvent.Type.FontChange:
+                self._resize_control_buttons()
+            for button, symbol in ((self.play_button, self._play_symbol), (self.stop_button, "stop")):
+                button.setIcon(action_icon(self.palette(), symbol, button.iconSize().width()))
 
     @staticmethod
     def _add_timing_row(layout, row, title, choices, minimum):
@@ -188,16 +198,14 @@ class DataTab(QWidget):
             self.update_play_availability()
 
     def update_play_availability(self):
-        """Enable Play when a selected instrument is present and a channel is checked."""
+        """Allow Play to explain an empty scan and block scans without a present instrument."""
         instruments = self.get_instruments()
+        has_checked_channel = any(channel.scan for item in instruments for channel in item.channels)
         has_present_instrument = any(self.is_port_present(item.port) for item in instruments)
-        self.play_button.setEnabled(has_present_instrument and any(
-            channel.scan
-            for instrument in instruments
-            for channel in instrument.channels
-        ))
+        can_click_play = not has_checked_channel or has_present_instrument
+        self.play_button.setEnabled(can_click_play)
         bind_text(
-            self.play_button, "Start acquisition" if has_present_instrument
+            self.play_button, "Start acquisition" if can_click_play
             else "Reconnect an instrument and click Detect in Device Setup", "setToolTip",
         )
 
@@ -259,7 +267,10 @@ class DataTab(QWidget):
             self.get_instruments(), key=lambda instrument: (instrument.model.casefold(), instrument.port),
         )
         if not any(channel.scan for instrument in instruments for channel in instrument.channels):
-            self.play_button.setEnabled(False)
+            MessageBox.warning(
+                self, tr("No channels selected"),
+                tr("In the Sensors tab, check Scan for at least one channel before starting an acquisition."),
+            )
             return
         settings = QSettings("DATAC", "DATAC")
         file_format = settings.value("acquisition/format", "csv", type=str)
