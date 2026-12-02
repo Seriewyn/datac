@@ -6,5 +6,6 @@ __pycache__/
 /datac-test/
 /datac.spec
 /datac-*.tar.gz
+tmp*
 
 /AGENTS.md
