@@ -4,7 +4,7 @@ import csv
 import math
 from io import StringIO
 
-from PySide6.QtCore import QEvent, QRect, QSettings, Qt, QTimer, Signal, Slot
+from PySide6.QtCore import QEvent, QRect, QSettings, QSignalBlocker, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QDoubleValidator, QFont, QKeySequence, QPalette
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from acquisition.configuration import ChannelSettings, measurement_ranges
-from instruments.drivers import ChannelSpec
+from instruments.drivers import ChannelSpec, device_class_for_model
 from preferences import decimal_locale, display_decimal, interface_decimal_separator
 from tabs.devicetab import DetectedDevice
 from tabs.table_style import is_edit_enter, style_table
@@ -167,6 +167,8 @@ class ChannelDelegate(QStyledItemDelegate):
 
     def editorEvent(self, event, model, option, index):
         """Apply unmodified clicks within a checkbox indicator to its stored state."""
+        if not index.flags() & Qt.ItemFlag.ItemIsEnabled:
+            return False
         if index.row() >= 2 and index.column() in BOOLEAN_COLUMNS and event.type() in (
             QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease, QEvent.Type.MouseButtonDblClick,
         ):
@@ -247,6 +249,7 @@ class ChannelTable(QTableWidget):
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.setItemDelegate(ChannelDelegate(self))
         self.clicked.connect(self.open_dropdown)
+        self.itemChanged.connect(self._function_changed)
 
     def open_dropdown(self, index):
         """Open the function or range editor for an eligible click."""
@@ -267,12 +270,31 @@ class ChannelTable(QTableWidget):
     def set_acquisition_active(self, active):
         """Lock or unlock sensor editing and refresh the disabled appearance."""
         self.acquisition_active = active
-        for row in range(2, self.rowCount()):
-            for column in range(self.columnCount()):
-                item = self.item(row, column)
-                flags = item.flags()
+        self.refresh_channel_availability()
+
+    def _function_changed(self, item):
+        """Refresh reservations when a measurement function changes."""
+        if item.row() >= 2 and item.column() == FUNCTION_COLUMN:
+            self.refresh_channel_availability()
+
+    def refresh_channel_availability(self):
+        """Disable sense channels reserved by configured four-wire measurements."""
+        reserved = set()
+        for row, spec in enumerate(self.channels, start=2):
+            driver = device_class_for_model(spec.instrument_model)
+            sense = driver.four_wire_sense_channel(spec, self.value(row, FUNCTION_COLUMN))
+            if sense is not None:
+                reserved.add(sense)
+        with QSignalBlocker(self):
+            for row, spec in enumerate(self.channels, start=2):
+                is_reserved = spec.number in reserved
+                if is_reserved:
+                    self.set_value(row, 2, "0")
                 enabled = Qt.ItemFlag.ItemIsEnabled
-                item.setFlags(flags | enabled if not active else flags & ~enabled)
+                for column in range(self.columnCount()):
+                    item = self.item(row, column)
+                    flags = item.flags()
+                    item.setFlags(flags & ~enabled if is_reserved or self.acquisition_active else flags | enabled)
 
     def _warn_acquisition_active(self):
         """Tell the user how to stop acquisition before editing sensors."""
@@ -376,7 +398,7 @@ class ChannelTable(QTableWidget):
                 MessageBox.warning(self, tr("Cannot paste CSV"), str(exc))
         elif event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and cells:
             for row, column in cells:
-                if column:
+                if column and self.item(row, column).flags() & Qt.ItemFlag.ItemIsEnabled:
                     self.set_value(row, column, self.default_value(row, column))
         else:
             super().keyPressEvent(event)
@@ -415,7 +437,7 @@ class ChannelTable(QTableWidget):
                 raise ValueError(tr("The CSV selection does not fit in the table."))
             function = self.value(row, FUNCTION_COLUMN)
             for column, value in enumerate(values or [""], start=first_column):
-                if column == 0:
+                if column == 0 or not self.item(row, column).flags() & Qt.ItemFlag.ItemIsEnabled:
                     continue
                 if not value:
                     value = self.default_value(row, column)
@@ -443,7 +465,8 @@ class ChannelTable(QTableWidget):
                         raise ValueError(tr('Invalid numeric coefficient "{value}".', value=value))
                 updates.append((row, column, value))
         for row, column, value in updates:
-            self.set_value(row, column, value)
+            if self.item(row, column).flags() & Qt.ItemFlag.ItemIsEnabled:
+                self.set_value(row, column, value)
 
 
 class InstrumentChannels(QWidget):
@@ -604,8 +627,10 @@ class InstrumentChannels(QWidget):
             self._set_label(1, column, tr(label), header=True)
         self.retranslate()
 
-        for row, channel in enumerate(channels, start=2):
-            self._add_channel(row, channel)
+        with QSignalBlocker(table):
+            for row, channel in enumerate(channels, start=2):
+                self._add_channel(row, channel)
+        table.refresh_channel_availability()
 
     def _set_label(self, row: int, column: int, text: str, *,
                    header: bool = False) -> QTableWidgetItem:
@@ -649,20 +674,22 @@ class InstrumentChannels(QWidget):
     def apply_channel_settings(self, settings: list[ChannelSettings]) -> None:
         """Apply saved settings to matching channel numbers and supported choices."""
         rows = {spec.number: row for row, spec in enumerate(self.table.channels, start=2)}
-        for ch in settings:
-            row = rows.get(ch.spec.number)
-            if row is None:
-                continue
-            self.table.set_value(row, 1, ch.name)
-            self.table.set_value(row, 2, str(int(ch.scan)))
-            if ch.function in self.table.choices(row, FUNCTION_COLUMN):
-                self.table.set_value(row, FUNCTION_COLUMN, ch.function)
-                if ch.measurement_range in self.table.choices(row, RANGE_COLUMN):
-                    self.table.set_value(row, RANGE_COLUMN, ch.measurement_range)
-            self.table.set_value(row, 5, ch.unit)
-            self.table.set_value(row, 6, str(int(ch.scale)))
-            for column, value in enumerate(ch.coefficients, start=7):
-                self.table.set_value(row, column, value)
+        with QSignalBlocker(self.table):
+            for ch in settings:
+                row = rows.get(ch.spec.number)
+                if row is None:
+                    continue
+                self.table.set_value(row, 1, ch.name)
+                self.table.set_value(row, 2, str(int(ch.scan)))
+                if ch.function in self.table.choices(row, FUNCTION_COLUMN):
+                    self.table.set_value(row, FUNCTION_COLUMN, ch.function)
+                    if ch.measurement_range in self.table.choices(row, RANGE_COLUMN):
+                        self.table.set_value(row, RANGE_COLUMN, ch.measurement_range)
+                self.table.set_value(row, 5, ch.unit)
+                self.table.set_value(row, 6, str(int(ch.scale)))
+                for column, value in enumerate(ch.coefficients, start=7):
+                    self.table.set_value(row, column, value)
+        self.table.refresh_channel_availability()
 
 
 class SensorsTab(QWidget):

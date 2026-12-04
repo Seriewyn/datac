@@ -185,6 +185,11 @@ class VisaDevice:
         """Return an empty function list for an unknown driver."""
         return ()
 
+    @classmethod
+    def four_wire_sense_channel(cls, spec: ChannelSpec, function: str) -> int | None:
+        """Return the channel reserved by a four-wire measurement, if supported."""
+        return None
+
 
 # ---------------------------
 # Agilent / HP 34970A driver (PyVISA + ASRL)
@@ -253,6 +258,16 @@ class Agilent34970A(VisaDevice):
         "34907A": ((2, ("Digital Input",)), (1, ("Totalizer",))),
         "34908A": ((40, VOLTAGE_FUNCTIONS),),
     }
+
+    @classmethod
+    def four_wire_sense_channel(cls, spec: ChannelSpec, function: str) -> int | None:
+        """Resolve the sense channel using the source channel's module and position."""
+        module = spec.module.upper()
+        offset = cls.FOUR_WIRE_PAIR_OFFSET.get(module, 0)
+        functions = cls.FOUR_WIRE_FUNCTIONS_BY_MODULE.get(module, cls.FOUR_WIRE_FUNCTIONS)
+        if function in functions and 0 < spec.number % 100 <= offset:
+            return spec.number + offset
+        return None
 
     @classmethod
     def measurement_ranges(cls, function: str, module: str = "") -> tuple[str, ...]:
@@ -387,12 +402,12 @@ class Agilent34970A(VisaDevice):
             channel.validate()
             if channel.function in self.FOUR_WIRE_FUNCTIONS:
                 number = channel.spec.number
-                offset = self.FOUR_WIRE_PAIR_OFFSET.get(channel.spec.module.upper(), 0)
-                if not 0 < number % 100 <= offset:
+                sense = self.four_wire_sense_channel(channel.spec, channel.function)
+                if sense is None:
                     raise ValueError(tr("Invalid channel or function for channel {channel}.", channel=number))
-                if number + offset in scanned:
+                if sense in scanned:
                     raise ValueError(tr("Channel {sense} is used by 4-wire channel {source}. "
-                                        "Uncheck Scan for channel {sense}.", sense=number + offset, source=number))
+                                        "Uncheck Scan for channel {sense}.", sense=sense, source=number))
         self.write("ABOR")
         self.clear_status()
         for channel in channels:

@@ -7,13 +7,14 @@ from PySide6.QtCore import QSettings
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
-    QMainWindow, QStyleFactory, QTabWidget,
+    QMainWindow, QStyleFactory,
 )
 
 from acquisition.files import (
     acquisition_filename, acquisition_snapshot, acquisition_template, read_acquisition, write_acquisition_copy,
 )
 from ui.appearance import apply_theme
+from ui.detachable_tabs import DetachableTabs
 from instruments.drivers import IDN, device_class_for_model
 from ui.file_dialog import choose_file, confirm_file_replacement, confirm_yes_no
 from localization import bind_text, configure_language, current_language, retranslate_widgets, tr
@@ -48,7 +49,7 @@ class MainWindow(QMainWindow):
         self.checking_serial_settings = False
         self.close_after_verification = False
 
-        self.tabs = QTabWidget()
+        self.tabs = DetachableTabs()
         self.setCentralWidget(self.tabs)
 
         self.device_tab = DeviceTab(self)
@@ -65,10 +66,10 @@ class MainWindow(QMainWindow):
         self.graph_tab = GraphTab(self.data_tab)
         self.data_tab.acquisition_active.connect(self.on_acquisition_active)
 
-        self.tabs.addTab(self.device_tab, tr("Device Setup"))
-        self.tabs.addTab(self.sensors_tab, tr("Sensors"))
-        self.tabs.addTab(self.data_tab, tr("Scan and Data"))
-        self.tabs.addTab(self.graph_tab, tr("Graph"))
+        self.tabs.add_page(self.device_tab, "Device Setup")
+        self.tabs.add_page(self.sensors_tab, "Sensors")
+        self.tabs.add_page(self.data_tab, "Scan and Data")
+        self.tabs.add_page(self.graph_tab, "Graph")
         self.setMinimumHeight(600)
         self._update_minimum_width()
         self.resize(self.minimumWidth(), min(850, self.screen().availableGeometry().height() - 64))
@@ -125,8 +126,7 @@ class MainWindow(QMainWindow):
     def _retranslate(self):
         """Refresh menu actions, tab labels and translated content in place."""
         retranslate_widgets(self)
-        for index, key in enumerate(("Device Setup", "Sensors", "Scan and Data", "Graph")):
-            self.tabs.setTabText(index, tr(key))
+        self.tabs.retranslate()
         self.device_tab.retranslate()
         self.sensors_tab.retranslate()
         self.data_tab.retranslate()
@@ -145,8 +145,8 @@ class MainWindow(QMainWindow):
 
     def set_configuration_tabs_enabled(self, enabled: bool) -> None:
         """Enable or disable the tabs that depend on the configuration."""
-        for index in range(1, self.tabs.count()):
-            self.tabs.setTabEnabled(index, enabled)
+        for page in (self.sensors_tab, self.data_tab, self.graph_tab):
+            self.tabs.set_page_enabled(page, enabled)
 
     def configured_instruments(self):
         """Build the complete instrument configuration using the current sensor settings."""
@@ -160,7 +160,7 @@ class MainWindow(QMainWindow):
 
     def on_acquisition_active(self, active: bool) -> None:
         """Lock or unlock device and sensor configuration during acquisition."""
-        self.tabs.setTabEnabled(0, not active)
+        self.tabs.set_page_enabled(self.device_tab, not active)
         self.sensors_tab.set_acquisition_active(active)
         self.load_action.setEnabled(not active)
 
@@ -181,6 +181,7 @@ class MainWindow(QMainWindow):
             ):
                 self.close_after_acquisition = False
                 return
+            self.tabs.attach_all()
             if self.data_tab.worker is None:
                 event.accept()
             else:
@@ -188,6 +189,7 @@ class MainWindow(QMainWindow):
                 self.data_tab.stop_acquisition()
                 self.hide()
             return
+        self.tabs.attach_all()
         super().closeEvent(event)
 
     def _finish_close(self):

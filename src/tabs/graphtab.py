@@ -12,7 +12,7 @@ from PySide6.QtGui import QColor, QCursor, QFont, QImage, QPageLayout, QPageSize
 from PySide6.QtSvg import QSvgGenerator
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QHBoxLayout, QHeaderView, QLabel,
-    QPushButton, QTreeWidgetItemIterator,
+    QPushButton, QStyle, QTreeWidgetItemIterator,
     QTableWidget, QTableWidgetItem, QToolButton,
     QVBoxLayout, QWidget,
 )
@@ -218,6 +218,9 @@ class GraphTab(QWidget):
         plot_frame = QWidget()
         plot_layout = QVBoxLayout(plot_frame)
         plot_layout.setContentsMargins(12, 12, 12, 12)
+        self.expand_button = QToolButton()
+        self.expand_button.setCheckable(True)
+        plot_layout.addWidget(self.expand_button, alignment=Qt.AlignmentFlag.AlignRight)
         plot_layout.addWidget(self.plotWidget)
         layout.addWidget(plot_frame, stretch=3)
         plot = self.plotWidget.getPlotItem()
@@ -233,7 +236,9 @@ class GraphTab(QWidget):
         self.legend = GraphLegend()
         plot.layout.addItem(self.legend, 4, 1)
 
-        options = QHBoxLayout()
+        options_panel = QWidget()
+        options = QHBoxLayout(options_panel)
+        options.setContentsMargins(0, 0, 0, 0)
         self.grid_check = bind_text(QCheckBox(), "Grid")
         self.grid_check.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         self.grid_check.setChecked(self.settings.value("graph/grid", False, type=bool))
@@ -285,7 +290,7 @@ class GraphTab(QWidget):
         python_export.clicked.connect(self._export_python)
         exports.addWidget(python_export)
         options.addLayout(exports)
-        layout.addLayout(options)
+        layout.addWidget(options_panel)
 
         self.table = GraphTable(0, 8)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -299,11 +304,23 @@ class GraphTab(QWidget):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
         self._translate_table()
         self.table.setMaximumWidth(1020)
-        table_row = QHBoxLayout()
+        table_panel = QWidget()
+        table_row = QHBoxLayout(table_panel)
+        table_row.setContentsMargins(0, 0, 0, 0)
         table_row.addStretch()
         table_row.addWidget(self.table, stretch=1)
         table_row.addStretch()
-        layout.addLayout(table_row, stretch=2)
+        layout.addWidget(table_panel, stretch=2)
+
+        def set_plot_expanded(expanded):
+            options_panel.setVisible(not expanded)
+            table_panel.setVisible(not expanded)
+            page.setStretch(0, 0 if expanded else 1)
+            page.setStretch(2, 0 if expanded else 1)
+            self._update_expand_button()
+
+        self.expand_button.toggled.connect(set_plot_expanded)
+        self._update_expand_button()
 
         self.cursor_point = pg.ScatterPlotItem(size=9, brush="w", pen="k")
         self.plotWidget.addItem(self.cursor_point, ignoreBounds=True)
@@ -359,6 +376,7 @@ class GraphTab(QWidget):
 
     def retranslate(self):
         """Refresh graph labels, menus and color controls after an interface language change."""
+        self._update_expand_button()
         self.scale_check.setText(self._scale_label())
         self._translate_table()
         for row, series in enumerate(self.series):
@@ -369,6 +387,16 @@ class GraphTab(QWidget):
         plot = self.plotWidget.getPlotItem()
         plot.autoBtn.setToolTip(tr("Reset plot view"))
         self._translate_plot_menus(plot)
+
+    def _update_expand_button(self):
+        """Show the icon and accessible action for the current plot layout."""
+        expanded = self.expand_button.isChecked()
+        icon = (QStyle.StandardPixmap.SP_TitleBarNormalButton if expanded
+                else QStyle.StandardPixmap.SP_TitleBarMaxButton)
+        self.expand_button.setIcon(self.expand_button.style().standardIcon(icon))
+        label = tr("Restore graph layout" if expanded else "Expand graph")
+        self.expand_button.setToolTip(label)
+        self.expand_button.setAccessibleName(label)
 
     def _translate_plot_menus(self, plot):
         """Translate pyqtgraph menus while preserving edited axis limits."""
@@ -412,6 +440,8 @@ class GraphTab(QWidget):
         super().changeEvent(event)
         if event.type() == QEvent.Type.PaletteChange and hasattr(self, "series"):
             self._apply_palette()
+        if event.type() in (QEvent.Type.StyleChange, QEvent.Type.PaletteChange) and hasattr(self, "expand_button"):
+            self._update_expand_button()
 
     def _apply_palette(self):
         """Apply the selected background and contrast colors to the axes and legend."""

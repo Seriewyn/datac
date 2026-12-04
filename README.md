@@ -132,6 +132,8 @@ It removes the menu entry, installed icons and standalone executable. Preference
 
 ### Instrument connection requirements
 
+Install **Keysight IO Libraries Suite** before using DATAC to control a **DAQ970A** or **34972A** over USB or LAN. [Download Keysight IO Libraries Suite](https://www.keysight.com/fr/en/lib/software-detail/computer-software/io-libraries-suite-downloads-2175637.html)
+
 USB instruments used with the Python VISA backend need a compatible USB driver library, such as libusb. The operating system must also grant your account access to the device. GPIB connections require a driver for your GPIB adapter. For LAN connections, make sure the instrument and computer can reach each other over the network. [PyVISA-py installation and interface requirements](https://pyvisa.readthedocs.io/projects/pyvisa-py/en/stable/installation.html)
 
 On Debian or Ubuntu, install the `python3-venv` package if Python cannot create the virtual environment. For RS-232 access on these distributions, add your account to the `dialout` group, then sign out and back in.

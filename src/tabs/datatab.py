@@ -1,7 +1,8 @@
-"""Qt controls and latest-value table for the acquisition session."""
+"""Qt controls and measurement table for the acquisition session."""
 
 from datetime import datetime
 from importlib.util import find_spec
+from math import isnan
 import os
 from pathlib import Path
 import sys
@@ -56,6 +57,7 @@ class DataTab(QWidget):
         self.get_instruments = get_instruments
         self.is_port_present = lambda port: True
         self.scan_rows = []
+        self.extrema = {}
         self.acquisition = None
         self.worker = None
         self.restart_requested = False
@@ -100,23 +102,24 @@ class DataTab(QWidget):
         settings.addLayout(controls, 0, 5, 3, 1)
         layout.addWidget(timing, alignment=Qt.AlignmentFlag.AlignHCenter)
 
-        self.table = QTableWidget(0, 5)
-        self.retranslate()
+        self.table = QTableWidget(0, 7)
         style_table(self.table)
         self.table.setItemDelegateForColumn(2, ChannelNameDelegate(self.table))
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        for column, width in ((0, 260), (4, 180)):
-            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
-            header.resizeSection(column, width)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        header.resizeSection(0, 260)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
+        self.retranslate()
         layout.addWidget(self.table)
         self.update_decimal_format()
 
     def retranslate(self):
         """Refresh acquisition headers, timing labels and function names."""
-        headers = ("Instrument", "Channel number", "Channel name", "Function", "Value")
+        headers = ("Instrument", "Channel number", "Channel name", "Function", "Value", "Minimum", "Maximum")
         self.table.setHorizontalHeaderLabels([tr(header) for header in headers])
+        self._resize_channel_number_column()
         for mode, value, unit in (self.start, self.end, self.interval):
             title = tr(mode.property("timingTitle"))
             value.setAccessibleName(tr("{field} value", field=title))
@@ -125,8 +128,14 @@ class DataTab(QWidget):
             item = self.table.item(row, 3)
             item.setText(tr(item.data(Qt.ItemDataRole.UserRole)))
 
+    def _resize_channel_number_column(self):
+        """Keep the channel number heading readable in the current language and font."""
+        header = self.table.horizontalHeader()
+        label = self.table.horizontalHeaderItem(1).text()
+        header.resizeSection(1, max(175, header.fontMetrics().horizontalAdvance(label) + 32))
+
     def update_decimal_format(self):
-        """Refresh timing locales and reformat the most recent measurements."""
+        """Refresh timing locales and reformat the current values and extrema."""
         self.decimal_separator = interface_decimal_separator()
         locale = decimal_locale(self.decimal_separator)
         for _, value, _ in (self.start, self.end, self.interval):
@@ -156,6 +165,8 @@ class DataTab(QWidget):
                 and hasattr(self, "_play_symbol")):
             if event.type() == QEvent.Type.FontChange:
                 self._resize_control_buttons()
+                if hasattr(self, "table"):
+                    self._resize_channel_number_column()
             for button, symbol in ((self.play_button, self._play_symbol), (self.stop_button, "stop")):
                 button.setIcon(action_icon(self.palette(), symbol, button.iconSize().width()))
 
@@ -212,6 +223,7 @@ class DataTab(QWidget):
     def _initialize_table(self, instruments):
         """Add checked channels to the table and send their metadata to the graph."""
         self.scan_rows = []
+        self.extrema.clear()
         graph_channels = []
         self.table.clearSpans()
         self.table.setRowCount(0)
@@ -223,7 +235,7 @@ class DataTab(QWidget):
                 self.table.insertRow(row)
                 values = (
                     name if row == first_row else "",
-                    str(channel.spec.number), channel.name, tr(channel.function), "",
+                    str(channel.spec.number), channel.name, tr(channel.function), "", "", "",
                 )
                 for column, value in enumerate(values):
                     item = QTableWidgetItem(value)
@@ -245,6 +257,7 @@ class DataTab(QWidget):
         self._initialize_table(acquisition.instruments if self.acquisition is not None else [])
         if self.acquisition is not None:
             for sample in acquisition.samples:
+                self._update_extrema(sample.values)
                 self.dataSignal.emit([sample.timestamp, sample.values, sample.minutes])
             if acquisition.samples:
                 self._display_values(acquisition.samples[-1].values)
@@ -419,11 +432,21 @@ class DataTab(QWidget):
         self.acquisition.samples.append(sample)
         if self.worker.path.suffix.casefold() == ".csv":
             self._recording_completed(str(self.worker.path))
+        self._update_extrema(sample.values)
         self._display_values(sample.values)
         self.dataSignal.emit([sample.timestamp, sample.values, sample.minutes])
+
+    def _update_extrema(self, values):
+        """Update each channel's extrema, skipping missing readings."""
+        for (row, _), value in zip(self.scan_rows, values):
+            if isnan(value):
+                continue
+            minimum, maximum = self.extrema.get(row, (value, value))
+            self.extrema[row] = min(minimum, value), max(maximum, value)
 
     def _display_values(self, values):
         """Format the readings using the interface decimal separator and channel units."""
         for (row, unit), value in zip(self.scan_rows, values):
-            text = display_decimal(f"{value:g}", self.decimal_separator)
-            self.table.item(row, 4).setText(f"{text} {unit}".rstrip())
+            for column, reading in enumerate((value, *self.extrema.get(row, ())), start=4):
+                text = display_decimal(f"{reading:g}", self.decimal_separator)
+                self.table.item(row, column).setText(f"{text} {unit}".rstrip())
