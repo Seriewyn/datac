@@ -241,8 +241,6 @@ def main():
         parser.error("The original channel headers have changed. Use --input to adapt to the current file.")
     if not labels or data.empty:
         parser.error(f"No channel samples found in {data_file}")
-    if POINT_LIMIT is not None:
-        data = data.tail(POINT_LIMIT)
     time = numeric(data.iloc[:, 1]) * seconds_per_unit / SECONDS_PER_UNIT
     figure, axes = plt.subplots(figsize=FIGURE_SIZE, layout="constrained")
     if PLOT_ASPECT_RATIO is not None:

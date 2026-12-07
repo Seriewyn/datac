@@ -1,11 +1,12 @@
-from bisect import bisect_left
+from array import array
+from bisect import bisect_left, bisect_right
 import csv
 from dataclasses import dataclass, field
-from datetime import datetime
 from io import StringIO
 import logging
 from math import ceil, floor, isfinite, log10
 from pathlib import Path
+from time import monotonic
 
 import numpy as np
 import pyqtgraph as pg
@@ -16,7 +17,7 @@ from PySide6.QtSvg import QSvgGenerator
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QHBoxLayout, QHeaderView, QLabel,
     QGraphicsEllipseItem, QGraphicsItem, QMenu,
-    QFormLayout, QGraphicsView, QSpinBox, QTableWidget, QTableWidgetItem, QToolButton,
+    QFormLayout, QGraphicsView, QTableWidget, QTableWidgetItem, QToolButton,
     QVBoxLayout, QWidget, QWidgetAction,
 )
 
@@ -31,6 +32,7 @@ from tabs.color_picker import CurveColorMenu, color_swatch
 from tabs.graph_legend import GRAPH_TEXT_SIZE, GraphLegend
 from tabs.math_text import ChannelNameDelegate, ChannelTooltip, matplotlib_label
 from tabs.plot_curve import GraphCurve
+from tabs.plot_detail import SampleOverview
 from tabs.table_style import is_edit_enter, style_table
 
 from localization import bind_choices, bind_text, current_language, tr
@@ -106,9 +108,14 @@ class GraphSeries:
     name: str
     unit: str
     curve: pg.PlotDataItem
-    values: list[float] = field(default_factory=list)
+    values: array = field(default_factory=lambda: array("d"))
     peak: float = 0.0
+    minimum: float = np.inf
+    maximum: float = -np.inf
     exponent: int = 0
+    overview: SampleOverview = field(default_factory=SampleOverview)
+    history_key: tuple | None = None
+    tail: GraphCurve | None = None
 
     @property
     def factor(self):
@@ -284,12 +291,24 @@ class GraphViewBox(pg.ViewBox):
     zoom_drag_active = Signal(bool)
 
     def __init__(self, curve_at, show_curve_menu):
+        self.sample_bounds = None
         super().__init__()
         self.curve_at = curve_at
         self.show_curve_menu = show_curve_menu
         self.zoom_drag_cancelled = False
         self.zoom_outline = QColor("#2363ab")
         self.context_actions = ()
+
+    def updateAutoRange(self):
+        if self.sample_bounds is None:
+            super().updateAutoRange()
+            return
+        self._autoRangeNeedsUpdate = False
+        ranges = {axis: limits for axis, limits, auto, current in zip(
+            ("xRange", "yRange"), self.sample_bounds, self.autoRangeEnabled(), self.targetRange(),
+        ) if auto and limits is not None and tuple(current) != limits}
+        if ranges:
+            self.setRange(**ranges, padding=0, disableAutoRange=False)
 
     def updateScaleBox(self, start, end):
         super().updateScaleBox(start, end)
@@ -412,10 +431,22 @@ def space_graph_menu(menu, palette):
                 panel.setMinimumWidth(max(260, panel.minimumSizeHint().width()))
 
 
+class MeasuredPlotWidget(pg.PlotWidget):
+    """Count completed graph paints independently of incoming samples."""
+
+    def __init__(self, **options):
+        self.paints = 0
+        super().__init__(**options)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        self.paints += 1
+
+
 class PlotArea(QWidget):
     """Fit the plot around a width-to-height ratio for its data rectangle."""
 
-    def __init__(self, plot):
+    def __init__(self, plot, *, show_fps=False):
         super().__init__()
         self.plot = plot
         self.plot.setParent(self)
@@ -424,6 +455,37 @@ class PlotArea(QWidget):
         self.fit_timer = QTimer(self, singleShot=True)
         self.fit_timer.timeout.connect(self._fit_plot)
         self.view.geometryChanged.connect(self._schedule_fit)
+        self.fps_label = None
+        if show_fps:
+            self.fps_label = QLabel("0 FPS", self)
+            self.fps_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.fps_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            self.fps_label.setAutoFillBackground(True)
+            self.fps_label.setFixedWidth(self.fps_label.fontMetrics().horizontalAdvance("0000 FPS") + 12)
+            self.fps_label.adjustSize()
+            self.fps_label.raise_()
+            self.fps_timer = QTimer(self, interval=1000)
+            self.fps_timer.timeout.connect(self._update_fps)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.fps_label is not None:
+            self.plot.paints = 0
+            self.fps_since = monotonic()
+            self.fps_label.setText("0 FPS")
+            self.fps_timer.start()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        if self.fps_label is not None:
+            self.fps_timer.stop()
+
+    def _update_fps(self):
+        now = monotonic()
+        fps = self.plot.paints / (now - self.fps_since)
+        self.plot.paints = 0
+        self.fps_since = now
+        self.fps_label.setText(f"{fps:.1f} FPS" if fps else "0 FPS")
 
     def minimumSizeHint(self):
         return self.plot.minimumSizeHint()
@@ -452,11 +514,13 @@ class PlotArea(QWidget):
             height = min(height, round(data_width / self.ratio) + vertical_margin)
         self.plot.setGeometry((self.width() - width) // 2, (self.height() - height) // 2,
                               width, height)
+        if self.fps_label is not None:
+            self.fps_label.move(self.plot.x() + width - self.fps_label.width() - 8, self.plot.y() + 8)
 
 
 class GraphTab(QWidget):
     """Plot recorded or live channel data and manage presentation and exports."""
-    def __init__(self, data_tab, parent=None, *, use_opengl=True):
+    def __init__(self, data_tab, parent=None, *, use_opengl=True, show_fps=False):
         """Build the plot, channel controls and legend, then connect acquisition signals."""
         super().__init__(parent)
         self.data_tab = data_tab
@@ -483,7 +547,8 @@ class GraphTab(QWidget):
             "bottom": TimeAxis("bottom", self.decimal_separator),
             "left": DecimalAxis("left", self.decimal_separator),
         })
-        self.plotWidget = pg.PlotWidget(plotItem=plot)
+        plot_widget_class = MeasuredPlotWidget if show_fps else pg.PlotWidget
+        self.plotWidget = plot_widget_class(plotItem=plot)
         if use_opengl and (viewport := hardware_viewport()) is not None:
             viewport.unavailable.connect(self._use_raster_viewport, Qt.ConnectionType.QueuedConnection)
             self.plotWidget.setViewport(viewport)
@@ -494,7 +559,7 @@ class GraphTab(QWidget):
         tools = QHBoxLayout()
         self.reset_button = bind_text(QToolButton(), "Reset plot view", "setToolTip")
         bind_text(self.reset_button, "Reset plot view", "setAccessibleName")
-        self.reset_button.clicked.connect(lambda: view.enableAutoRange())
+        self.reset_button.clicked.connect(self._reset_view)
         tools.addWidget(self.reset_button)
         self.expand_button = QToolButton()
         self.expand_button.setCheckable(True)
@@ -513,7 +578,7 @@ class GraphTab(QWidget):
         tools.addWidget(self.highlight_button)
         tools.addWidget(self.expand_button)
         plot_layout.addLayout(tools)
-        self.plot_area = PlotArea(self.plotWidget)
+        self.plot_area = PlotArea(self.plotWidget, show_fps=show_fps)
         plot_layout.addWidget(self.plot_area, stretch=1)
         layout.addWidget(plot_frame, stretch=1)
         plot.hideButtons()
@@ -561,23 +626,6 @@ class GraphTab(QWidget):
         self.scale_check.setChecked(self.settings.value("graph/scale", True, type=bool))
         self.scale_check.toggled.connect(self._set_scale_enabled)
         fields.addRow(self.scale_check)
-        self.limit_points = bind_text(QCheckBox(), "Limit to the latest points")
-        self.limit_points.setChecked(self.settings.value("graph/limit_points", True, type=bool))
-        self.point_limit = QSpinBox()
-        self.point_limit.setRange(1, 2_147_483_647)
-        self.point_limit.setValue(self.settings.value("graph/point_limit", 2000, type=int))
-        self.point_limit.setEnabled(self.limit_points.isChecked())
-        self.limit_points.toggled.connect(self._set_point_limit)
-        self.point_limit.valueChanged.connect(self._set_point_limit)
-        bind_text(self.point_limit, "Maximum points per curve", "setAccessibleName")
-        performance_note = bind_text(
-            QLabel(), "Limiting the displayed points improves graph performance. All measurements are recorded.",
-        )
-        performance_note.setStyleSheet("color: palette(placeholder-text);")
-        performance_note.setWordWrap(True)
-        performance_note.setMaximumWidth(320)
-        fields.addRow(self.limit_points, self.point_limit)
-        fields.addRow(performance_note)
         aspect_label = bind_text(QLabel(), "Aspect ratio")
         self.aspect_ratio = QComboBox()
         bind_choices(self.aspect_ratio, (("Auto" if ratio == "auto" else ratio, ratio)
@@ -687,11 +735,18 @@ class GraphTab(QWidget):
         self.times = []
         self.alarm_indices = []
         self.times_sorted = True
-        self.start_time = None
-        self.render_timer = QTimer(self, interval=50, singleShot=True)
+        self.live_ranges = None
+        self.live_history = None
+        self.display_key = None
+        self.render_timer = QTimer(self, interval=100, singleShot=True)
         self.render_timer.timeout.connect(self._render_curves)
+        view.sigXRangeChanged.connect(self._schedule_render)
+        view.geometryChanged.connect(self._schedule_render)
+        plot.ctrl.averageGroup.toggled.connect(self._schedule_render)
+        for control in (plot.ctrl.downsampleCheck, plot.ctrl.autoDownsampleCheck):
+            control.toggled.connect(self._schedule_render)
         data_tab.scan_channels_changed.connect(self._set_channels)
-        data_tab.dataSignal.connect(self._append_sample)
+        data_tab.samples_ready.connect(self._append_samples)
         data_tab.alarm_display_changed.connect(self._render_alarm_markers)
         self.point_tooltip = ChannelTooltip(self)
         tooltip_font = self.point_tooltip.font()
@@ -809,6 +864,8 @@ class GraphTab(QWidget):
         for action in menu.actions():
             if action is not menu.viewAll:
                 menu.removeAction(action)
+        menu.viewAll.triggered.disconnect(menu.autoRange)
+        menu.viewAll.triggered.connect(self._reset_view)
         self.show_all_action = menu.addAction(tr("Show all curves"))
         self.show_all_action.triggered.connect(lambda: self._show_curves())
         view.context_actions = (menu.viewAll, self.show_all_action, menu.addSeparator())
@@ -957,7 +1014,7 @@ class GraphTab(QWidget):
         self.cursor_point.hide()
         self.point_tooltip.hide()
         self._highlight_curve(None)
-        self._render_alarm_markers()
+        self._render_curves()
 
     def _update_axis_labels(self):
         """Describe the displayed coordinates in the selected graph language."""
@@ -991,6 +1048,7 @@ class GraphTab(QWidget):
         self.table.setColumnHidden(3, not enabled)
         self._update_axis_labels()
         self.cursor_point.hide()
+        self._reset_live_y_range()
         self._render_curves()
         self._refresh_legend()
         self.plotWidget.getViewBox().enableAutoRange(axis="y")
@@ -1001,16 +1059,14 @@ class GraphTab(QWidget):
         self.settings.setValue("graph/aspect_ratio", selected)
         self.plot_area.set_ratio(ASPECT_RATIOS[selected])
 
-    def _set_point_limit(self):
-        enabled = self.limit_points.isChecked()
-        self.settings.setValue("graph/limit_points", enabled)
-        self.settings.setValue("graph/point_limit", self.point_limit.value())
-        self.point_limit.setEnabled(enabled)
-        self.plotWidget.getViewBox().enableAutoRange(axis="x")
+    def _reset_view(self):
+        self.live_ranges = None
+        self.plotWidget.getViewBox().enableAutoRange()
         self._render_curves()
 
-    def _first_displayed_sample(self):
-        return max(0, len(self.times) - self.point_limit.value()) if self.limit_points.isChecked() else 0
+    def _reset_live_y_range(self):
+        if self.live_ranges is not None:
+            self.live_ranges = self.live_ranges[0], None
 
     def _set_time_unit(self):
         """Persist the time unit and redraw samples in that unit."""
@@ -1018,6 +1074,8 @@ class GraphTab(QWidget):
         self._update_axis_labels()
         self._refresh_legend()
         self.cursor_point.hide()
+        if self.live_ranges is not None:
+            self.live_ranges = None, self.live_ranges[1]
         self._render_curves()
         self.plotWidget.getViewBox().enableAutoRange(axis="x")
 
@@ -1119,7 +1177,6 @@ class GraphTab(QWidget):
             "Y_LIMITS": tuple(map(float, y_limits)),
             "AUTO_RANGE": tuple(map(bool, view.state["autoRange"])),
             "SCALE_ENABLED": scaled,
-            "POINT_LIMIT": self.point_limit.value() if self.limit_points.isChecked() else None,
             "COORDINATE_MODE": self._coordinate_mode(),
             "SUBTRACT_MEAN": self._subtract_mean(),
             "LOG_AXES": (log_x, log_y),
@@ -1137,6 +1194,13 @@ class GraphTab(QWidget):
         """Render to a temporary output and commit the image atomically."""
         self.render_timer.stop()
         self._render_curves()
+        try:
+            self._render_curves(full=True)
+            self._write_image(path)
+        finally:
+            self._render_curves()
+
+    def _write_image(self, path):
         self.cursor_point.hide()
         source, size, legend_x = self._image_geometry()
         destination = QSaveFile(str(path))
@@ -1238,9 +1302,13 @@ class GraphTab(QWidget):
         self.alarm_markers.clear()
         self.alarm_strokes.clear()
         self.times_sorted = True
-        self.start_time = None
+        self.live_ranges = None
+        self.live_history = None
+        self.display_key = None
         self.cursor_point.hide()
-        self.plotWidget.enableAutoRange()
+        view = self.plotWidget.getViewBox()
+        view.sample_bounds = None
+        view.enableAutoRange()
         self.table.clearSpans()
         self.table.setRowCount(0)
 
@@ -1343,11 +1411,17 @@ class GraphTab(QWidget):
         series.curve.setPen(pen)
         series.curve.setSymbolBrush(color)
         series.curve.setSymbolPen(pg.mkPen(color))
+        if series.tail is not None:
+            series.tail.setPen(pen)
+            series.tail.setSymbolBrush(color)
+            series.tail.setSymbolPen(pg.mkPen(color))
         self.plotWidget.viewport().update()
 
     def _set_curve_marker(self, series, symbol):
         """Apply the chosen marker to the curve."""
         series.curve.setSymbol(symbol)
+        if series.tail is not None:
+            series.tail.setSymbol(symbol)
         self.plotWidget.viewport().update()
 
     def _set_line_style(self, series, style):
@@ -1355,6 +1429,8 @@ class GraphTab(QWidget):
         pen = QPen(series.curve.opts["pen"])
         pen.setStyle(style)
         series.curve.setPen(pen)
+        if series.tail is not None:
+            series.tail.setPen(pen)
         self.plotWidget.viewport().update()
 
     def _set_curve_visibility(self, series, visible):
@@ -1363,11 +1439,8 @@ class GraphTab(QWidget):
         self.cursor_point.hide()
         self.point_tooltip.hide()
         self._refresh_legend()
-        if visible:
-            self._render_curves()
-        else:
-            self.plotWidget.getPlotItem().recomputeAverages()
-            self._render_alarm_markers()
+        self._reset_live_y_range()
+        self._render_curves()
 
     def _show_curves(self, only=None):
         """Show all curves or isolate one, keeping the table checkboxes in sync."""
@@ -1380,6 +1453,7 @@ class GraphTab(QWidget):
         self.cursor_point.hide()
         self.point_tooltip.hide()
         self._refresh_legend()
+        self._reset_live_y_range()
         self._render_curves()
 
     def _show_curve_menu(self, curve, position):
@@ -1403,7 +1477,7 @@ class GraphTab(QWidget):
         for series in visible:
             series.curve.set_screen_sample_limit(limit)
         self.plotWidget.getPlotItem().average_curve.set_screen_sample_limit(limit)
-        interval = 100 if len(visible) > 30 else 50
+        interval = 200 if len(visible) > 30 else 100
         if self.render_timer.interval() != interval:
             self.render_timer.setInterval(interval)
 
@@ -1418,29 +1492,36 @@ class GraphTab(QWidget):
             details.append(unit)
         return f"{series.label} ({', '.join(details)})" if details else series.label
 
-    def _append_sample(self, sample):
-        """Queue a sweep and schedule a batched update of visible curves."""
-        timestamp, values, *relative = sample
-        if not self.series or len(values) != len(self.series):
-            return
-        time = timestamp if isinstance(timestamp, datetime) else datetime.strptime(timestamp, "%Y/%m/%d %H:%M:%S.%f")
-        if self.start_time is None:
-            self.start_time = time
-        elapsed = relative[0] * 60 if relative else (time - self.start_time).total_seconds()
-        codes = relative[1] if len(relative) > 1 else None
-        if codes:
-            for indices, code in zip(self.alarm_indices, codes):
-                if code:
-                    indices.append(len(self.times))
-        if self.times and elapsed < self.times[-1]:
-            self.times_sorted = False
-        self.times.append(elapsed)
-        for series, value in zip(self.series, values):
-            if isfinite(value):
-                series.peak = max(series.peak, abs(value))
-            series.values.append(value if isfinite(value) else np.nan)
-        if self.isVisible() and not self.render_timer.isActive():
+    def _schedule_render(self):
+        if self.isVisible() and self.times and not self.render_timer.isActive():
             self.render_timer.start()
+
+    def _append_samples(self, samples, values, codes):
+        """Store complete batches and refresh the visible plot at its own cadence."""
+        if not self.series or values.shape[1] != len(self.series):
+            return
+        first = len(self.times)
+        elapsed = [sample.minutes * 60 for sample in samples]
+        if self.times_sorted:
+            previous = self.times[-1] if self.times else elapsed[0]
+            self.times_sorted = previous <= elapsed[0] and all(
+                left <= right for left, right in zip(elapsed, elapsed[1:])
+            )
+        self.times.extend(elapsed)
+        if codes is not None:
+            rows, channels = np.nonzero(codes)
+            for row, channel in zip(rows.tolist(), channels.tolist()):
+                self.alarm_indices[channel].append(first + row)
+        finite_values = np.where(np.isfinite(values), values, np.nan)
+        minima = np.fmin.reduce(finite_values, axis=0, initial=np.inf)
+        maxima = np.fmax.reduce(finite_values, axis=0, initial=-np.inf)
+        for series, column, low, high in zip(self.series, finite_values.T, minima, maxima):
+            series.values.frombytes(column.tobytes())
+            series.minimum = min(series.minimum, low)
+            series.maximum = max(series.maximum, high)
+            if series.minimum <= series.maximum:
+                series.peak = max(abs(series.minimum), abs(series.maximum))
+        self._schedule_render()
 
     @staticmethod
     def _normalize(values, exponent):
@@ -1450,10 +1531,57 @@ class GraphTab(QWidget):
             return values * 1e308 * 1e16
         return values / 10.0 ** exponent
 
-    def _render_curves(self):
-        """Update plot samples and refresh any changed scale labels."""
-        first = self._first_displayed_sample()
-        times = np.asarray(self.times[first:]) / self.time_unit.currentData()
+    def _visible_time_indices(self):
+        view = self.plotWidget.getViewBox()
+        if not self.times_sorted or view.autoRangeEnabled()[0] or self._coordinate_mode() or self._log_axes()[0]:
+            return 0, len(self.times)
+        low, high = view.viewRange()[0]
+        unit = self.time_unit.currentData()
+        return (max(0, bisect_left(self.times, low * unit) - 1),
+                min(len(self.times), bisect_right(self.times, high * unit) + 1))
+
+    def _update_sample_bounds(self, visible, unit, scaled):
+        """Fit auto axes to running extrema, growing live ranges only at their edges."""
+        view = self.plotWidget.getViewBox()
+        if not visible or not self.times:
+            view.sample_bounds = (None, None)
+            return
+        extrema = [self._normalize(np.array([series.minimum, series.maximum]), series.exponent)
+                   if scaled else (series.minimum, series.maximum)
+                   for series in visible if series.minimum <= series.maximum]
+        y_bounds = (min(pair[0] for pair in extrema), max(pair[1] for pair in extrema)) if extrema else None
+        bounds = ((self.times[0] / unit, self.times[-1] / unit), y_bounds)
+        live = self.data_tab.worker is not None
+        previous = self.live_ranges or (None, None)
+        ranges = []
+        for axis, (limits, current) in enumerate(zip(bounds, previous)):
+            if limits is None:
+                ranges.append(None)
+                continue
+            low, high = limits
+            if live and current is not None and current[0] <= low <= high < current[1]:
+                ranges.append(current)
+                continue
+            if live and current is not None:
+                low, high = min(low, current[0]), max(high, current[1])
+            if axis == 0:
+                span = max(high - low, 1 / unit)
+                ranges.append((low, low + span * (1.5 if live else 1.02)))
+            else:
+                span = high - low
+                padding = span * (0.25 if live else 0.02) if span else max(abs(high) * 0.05, 0.001)
+                ranges.append((low - padding, high + padding))
+        self.live_ranges = tuple(ranges) if live else None
+        view.sample_bounds = tuple(ranges)
+        view.updateAutoRange()
+
+    def _render_curves(self, *, full=False):
+        """Prepare bounded display data, retaining exact data for transforms and exports."""
+        view = self.plotWidget.getViewBox()
+        plot = self.plotWidget.getPlotItem()
+        scaled = self.scale_check.isChecked()
+        unit = self.time_unit.currentData()
+        visible = []
         scale_changed = False
         for row, series in enumerate(self.series):
             exponent = floor(log10(series.peak)) if series.peak else 0
@@ -1462,25 +1590,93 @@ class GraphTab(QWidget):
                 self.table.item(row, 3).setText(series.factor)
                 scale_changed = True
             if series.curve.isVisible():
-                values = np.asarray(series.values[first:])
-                series.curve.setData(times, self._normalize(values, exponent) if self.scale_check.isChecked() else values)
+                visible.append(series)
+
+        transform = self._coordinate_mode(), self._subtract_mean(), self._log_axes()
+        time_plot = self.times_sorted and not (transform[0] or transform[1] or any(transform[2]))
+        use_overview = (time_plot and not full and not plot.ctrl.averageGroup.isChecked()
+                        and not plot.ctrl.downsampleCheck.isChecked())
+        restore_auto_range = False
+        if time_plot and not full and not plot.ctrl.averageGroup.isChecked():
+            if scale_changed and scaled:
+                self._reset_live_y_range()
+            self._update_sample_bounds(visible, unit, scaled)
+        elif not full:
+            self.live_ranges = None
+            restore_auto_range = view.sample_bounds is not None
+            view.sample_bounds = None
+
+        start, stop = self._visible_time_indices() if use_overview else (0, len(self.times))
+        budget = max(64, min(int(view.width()) * 2, GRAPH_SAMPLE_BUDGET // max(1, len(visible))))
+        live_tail = use_overview and self.data_tab.worker is not None and view.autoRangeEnabled()[0] and stop > start
+        history_stop = stop
+        if live_tail:
+            now = monotonic()
+            if self.live_history is None or now >= self.live_history[1]:
+                # Leave the latest batch in the part of the curve updated between overviews.
+                self.live_history = max(start, stop - 1), now + 1
+            history_stop = self.live_history[0]
+        elif not full:
+            self.live_history = None
+        key = (full, use_overview, live_tail, start, stop, history_stop,
+               budget if use_overview else None, scaled, unit, transform,
+               tuple((id(series), series.exponent if scaled else 0) for series in visible))
+        if key == self.display_key:
+            return
+        self.display_key = key
+        tail_budget = max(64, budget // 4)
+        for series in visible:
+            exponent = series.exponent if scaled else 0
+            history_key = (start, history_stop, budget if use_overview else None, unit, exponent)
+            if history_key != series.history_key:
+                self._set_curve_samples(series, series.curve, start, history_stop, unit, exponent,
+                                        budget if use_overview else None)
+                series.history_key = history_key
+            if live_tail:
+                if series.tail is None:
+                    options = series.curve.opts
+                    series.tail = GraphCurve(optimize_display=False, antialias=False, pen=options["pen"],
+                                             symbol=options["symbol"], symbolSize=options["symbolSize"],
+                                             symbolBrush=options["symbolBrush"], symbolPen=options["symbolPen"])
+                    series.tail.setParentItem(series.curve)
+                tail_start = max(start, history_stop - 1)
+                self._set_curve_samples(series, series.tail, tail_start, stop, unit, exponent, tail_budget)
+                series.tail.show()
+            elif series.tail is not None:
+                series.tail.hide()
         if scale_changed:
             self._refresh_legend()
-        self.plotWidget.getPlotItem().recomputeAverages()
-        self._render_alarm_markers()
+        plot.recomputeAverages()
+        if restore_auto_range:
+            view.updateAutoRange()
+        self._render_alarm_markers(full=full)
+        if self.highlighted_curve is not None:
+            self._style_highlighted_curve()
+
+    def _set_curve_samples(self, series, curve, start, stop, unit, exponent, budget=None):
+        if budget is not None and stop - start > budget:
+            indices = series.overview.indices(series.values, start, stop, budget)
+            times = np.fromiter((self.times[index] for index in indices), dtype=float)
+            values = np.fromiter((series.values[index] for index in indices), dtype=float)
+        else:
+            times = np.asarray(self.times[start:stop])
+            values = np.asarray(series.values[start:stop])
+        curve.setData(times / unit, self._normalize(values, exponent) if exponent else values)
 
     def _set_show_alarms(self, enabled):
         self.settings.setValue("graph/show_alarms", enabled)
         self._render_alarm_markers()
 
-    def _render_alarm_markers(self):
+    def _render_alarm_markers(self, *, full=False):
         if (not self.show_alarms.isChecked() or not self.data_tab.alarms_enabled
                 or self._coordinate_mode() or self._subtract_mean()):
             self.alarm_strokes.hide()
             self.alarm_markers.hide()
             return
-        first = self._first_displayed_sample()
+        first, stop = (0, len(self.times)) if full else self._visible_time_indices()
         last = len(self.times) - 1
+        visible_count = sum(series.curve.isVisible() for series in self.series)
+        budget = max(64, GRAPH_SAMPLE_BUDGET // max(1, 4 * visible_count))
         scale = self.scale_check.isChecked()
         log_x, log_y = self._log_axes()
         seconds_per_unit = self.time_unit.currentData()
@@ -1489,7 +1685,13 @@ class GraphTab(QWidget):
         for row, (series, indices) in enumerate(zip(self.series, self.alarm_indices)):
             if not series.curve.isVisible():
                 continue
-            displayed = np.asarray(indices[bisect_left(indices, first):], dtype=int)
+            start_index = bisect_left(indices, first)
+            stop_index = bisect_left(indices, stop, lo=start_index)
+            if not full and stop_index - start_index > budget:
+                positions = np.linspace(start_index, stop_index - 1, num=budget, dtype=int)
+                displayed = np.fromiter((indices[position] for position in positions), dtype=int)
+            else:
+                displayed = np.asarray(indices[start_index:stop_index], dtype=int)
             if not displayed.size:
                 continue
 
@@ -1588,12 +1790,15 @@ class GraphTab(QWidget):
             item = series.curve
             if not item.isVisible():
                 continue
-            line = item.curve
-            if line.isVisible() and line.mouseShape().contains(line.mapFromScene(position)):
-                return item
-            scatter = item.scatter
-            if scatter.isVisible() and len(scatter.pointsAt(scatter.mapFromScene(position))):
-                return item
+            for segment in (item, series.tail):
+                if segment is None or not segment.isVisible():
+                    continue
+                line = segment.curve
+                if line.isVisible() and line.mouseShape().contains(line.mapFromScene(position)):
+                    return item
+                scatter = segment.scatter
+                if scatter.isVisible() and len(scatter.pointsAt(scatter.mapFromScene(position))):
+                    return item
         return None
 
     def _highlight_curve(self, curve):
@@ -1624,6 +1829,16 @@ class GraphTab(QWidget):
             self.hover_overlay.clear()
             return
         x, y = curve.curve.getData()
+        connect = curve.curve.opts["connect"]
+        series = next(series for series in self.series if series.curve is curve)
+        if series.tail is not None and series.tail.isVisible():
+            tail_x, tail_y = series.tail.curve.getData()
+            if tail_x is not None:
+                if x is None or not len(x):
+                    x, y = tail_x, tail_y
+                else:
+                    x, y = np.concatenate((x, tail_x[1:])), np.concatenate((y, tail_y[1:]))
+                connect = "finite"
         pen = QPen(curve.opts["pen"])
         symbol_pen = QPen(pen)
         pen.setWidthF(max(1.0, pen.widthF()) + 2.0)
@@ -1633,7 +1848,7 @@ class GraphTab(QWidget):
             if pen.style() == Qt.PenStyle.NoPen or not np.any(finite[:-1] & finite[1:]):
                 symbol = curve.opts["symbol"]
         self.hover_overlay.setData(
-            x=x, y=y, pen=pen, connect=curve.curve.opts["connect"], symbol=symbol,
+            x=x, y=y, pen=pen, connect=connect, symbol=symbol,
             symbolSize=curve.opts["symbolSize"], symbolBrush=pen.color(), symbolPen=symbol_pen,
         )
         self.hover_overlay.show()
@@ -1677,13 +1892,12 @@ class GraphTab(QWidget):
         self.point_tooltip.show_reading(QCursor.pos(), series.label, reading)
 
     def _nearest_time(self, elapsed):
-        first = self._first_displayed_sample()
         if not self.times_sorted:
-            return first + int(np.abs(np.asarray(self.times[first:]) - elapsed).argmin())
-        after = min(bisect_left(self.times, elapsed, lo=first), len(self.times) - 1)
-        before = max(first, after - 1)
+            return int(np.abs(np.asarray(self.times) - elapsed).argmin())
+        after = min(bisect_left(self.times, elapsed), len(self.times) - 1)
+        before = max(0, after - 1)
         nearest = before if elapsed - self.times[before] <= self.times[after] - elapsed else after
-        return bisect_left(self.times, self.times[nearest], lo=first)
+        return bisect_left(self.times, self.times[nearest])
 
     def _show_transformed_point(self, point, pixel_size, log_axes):
         """Find the nearest plotted point when the axes no longer show raw measurements."""

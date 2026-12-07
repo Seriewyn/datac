@@ -4,7 +4,7 @@ from datetime import datetime
 from pathlib import Path
 import sys
 from PySide6.QtCore import QSettings
-from PySide6.QtGui import QKeySequence
+from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow, QSizePolicy, QStyleFactory,
@@ -35,7 +35,7 @@ LEGACY_DIRECTORY = "configuration/last_directory"
 
 class MainWindow(QMainWindow):
     """Coordinate the four DATAC tabs, settings, file operations and shutdown."""
-    def __init__(self, *, simulate=0, graph_opengl=True):
+    def __init__(self, *, simulate=0, graph_opengl=True, show_fps=False):
         """Create the application layout and connect device, sensor and acquisition signals."""
         super().__init__()
         self.settings = QSettings("DATAC", "DATAC")
@@ -65,7 +65,7 @@ class MainWindow(QMainWindow):
         self.data_tab.presence_checked.connect(self.device_tab.set_presence)
         self.data_tab.detected_serial_settings_accepted.connect(self.device_tab.apply_detected_serial_settings)
         self._apply_alarm_preferences()
-        self.graph_tab = GraphTab(self.data_tab, use_opengl=graph_opengl)
+        self.graph_tab = GraphTab(self.data_tab, use_opengl=graph_opengl, show_fps=show_fps)
         self.data_tab.acquisition_active.connect(self.on_acquisition_active)
 
         self.tabs.add_page(self.device_tab, "Device Setup")
@@ -85,8 +85,21 @@ class MainWindow(QMainWindow):
         save.setShortcut(QKeySequence.StandardKey.Save)
         self.load_action = bind_text(file_menu.addAction("", self.load_acquisition), "Load acquisition file")
         self.load_action.setShortcut(QKeySequence.StandardKey.Open)
-        bind_text(menu_bar.addAction("", self.show_settings), "Settings")
-        bind_text(menu_bar.addAction("", self.show_about), "About")
+        if sys.platform == "darwin":
+            # Qt moves these entries from the File menu into the native application menu.
+            for label, callback, role in (
+                ("Settings", self.show_settings, QAction.MenuRole.ApplicationSpecificRole),
+                ("About", self.show_about, QAction.MenuRole.AboutRole),
+            ):
+                action = bind_text(QAction(self), label)
+                action.setMenuRole(role)
+                if label == "Settings":
+                    action.setShortcut(QKeySequence.StandardKey.Preferences)
+                action.triggered.connect(callback)
+                file_menu.addAction(action)
+        else:
+            bind_text(menu_bar.addAction("", self.show_settings), "Settings")
+            bind_text(menu_bar.addAction("", self.show_about), "About")
         self._resize_to_default()
 
     def show_settings(self) -> None:

@@ -2,7 +2,7 @@
 
 from contextlib import ExitStack
 from datetime import datetime
-from threading import Condition, Event, TIMEOUT_MAX
+from threading import Condition, Event, Lock, TIMEOUT_MAX
 from time import monotonic
 
 from PySide6.QtCore import QSettings, QThread, Signal
@@ -22,7 +22,7 @@ MAX_READINGS_BATCH = 256
 
 class ScanWorker(QThread):
     """Configure instruments and acquire sweeps on a worker thread."""
-    readings_ready = Signal(object)
+    readings_ready = Signal()
     recording_completed = Signal(str)
     failed = Signal(str)
     recording_failed = Signal(str)
@@ -44,6 +44,8 @@ class ScanWorker(QThread):
         self.simulate = simulate
         self.continuation = continuation
         self.cancelled = Event()
+        self._readings_lock = Lock()
+        self._pending_readings = []
         self.state_changed = Condition()
         self.paused = False
         self.serial_choice = None
@@ -216,6 +218,20 @@ class ScanWorker(QThread):
                 values.append(value)
         return values
 
+    def take_readings(self):
+        """Drain recorded samples after a coalesced notification."""
+        with self._readings_lock:
+            samples = self._pending_readings
+            self._pending_readings = []
+        return samples
+
+    def _publish_readings(self, samples):
+        with self._readings_lock:
+            notify = not self._pending_readings
+            self._pending_readings.extend(samples)
+        if notify:
+            self.readings_ready.emit()
+
     def _record_sweeps(self, scans, recorder):
         """Record complete sweeps until the deadline or cancellation, allowing pauses."""
         deadline = monotonic() + self.duration
@@ -226,7 +242,7 @@ class ScanWorker(QThread):
 
         def publish():
             if pending:
-                self.readings_ready.emit(pending.copy())
+                self._publish_readings(pending)
                 pending.clear()
 
         channels = [channel for _, channels in scans for channel in channels]

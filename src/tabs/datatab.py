@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 from time import monotonic
 
+import numpy as np
 from PySide6.QtCore import QEvent, QSettings, QSize, QThreadPool, Qt, QTimer, Signal
 from PySide6.QtGui import QFontInfo
 from PySide6.QtWidgets import (
@@ -47,7 +48,7 @@ class TimingSpinBox(QDoubleSpinBox):
 
 class DataTab(QWidget):
     """Manage acquisition timing, controls and the latest measurements."""
-    dataSignal = Signal(object)
+    samples_ready = Signal(object, object, object)
     scan_channels_changed = Signal(list)
     acquisition_active = Signal(bool)
     alarm_display_changed = Signal()
@@ -287,11 +288,8 @@ class DataTab(QWidget):
         self.acquisition = acquisition if acquisition.columns is not None else None
         self._initialize_table(acquisition.instruments if self.acquisition is not None else [])
         if self.acquisition is not None:
-            for sample in acquisition.samples:
-                if self.alarms_enabled and self.alarm_channels:
-                    self._evaluate_alarms(sample)
-                self._update_extrema(sample.values)
-                self.dataSignal.emit([sample.timestamp, sample.values, sample.minutes, self._graph_alarm_codes(sample)])
+            for start in range(0, len(acquisition.samples), 4096):
+                self._process_samples(acquisition.samples[start:start + 4096])
             self._refresh_readings_table()
             self._refresh_alarms()
 
@@ -510,22 +508,33 @@ class DataTab(QWidget):
         time_unit = continuation.seconds_per_unit if continuation else (60 if xlsx else 1)
         self.acquisition.set_source(filename, seconds_per_unit=time_unit)
 
-    def _show_readings(self, samples):
+    def _show_readings(self):
         """Store every sweep while coalescing table refreshes."""
         if self.worker is None:
+            return
+        samples = self.worker.take_readings()
+        if not samples:
             return
         self.acquisition.samples.extend(samples)
         if self.worker.path.suffix.casefold() == ".csv":
             self._recording_completed(str(self.worker.path))
-        for sample in samples:
-            if self.alarms_enabled and self.alarm_channels:
-                self._evaluate_alarms(sample, notify=True)
-            self._update_extrema(sample.values)
-            self.dataSignal.emit([sample.timestamp, sample.values, sample.minutes, self._graph_alarm_codes(sample)])
+        for start in range(0, len(samples), 4096):
+            self._process_samples(samples[start:start + 4096], notify=True)
         if self.alarms_enabled and self.alarm_channels:
             self._refresh_alarms()
         if self.isVisible() and not self.readings_timer.isActive():
             self.readings_timer.start()
+
+    def _process_samples(self, samples, *, notify=False):
+        values = np.asarray([sample.values for sample in samples], dtype=float)
+        self._update_extrema(values)
+        codes = None
+        if self.alarms_enabled and self.alarm_channels:
+            codes = []
+            for sample in samples:
+                self._evaluate_alarms(sample, notify=notify)
+                codes.append(self._graph_alarm_codes(sample))
+        self.samples_ready.emit(samples, values, codes)
 
     def _graph_alarm_codes(self, sample):
         if not self.alarms_enabled or not self.alarm_channels:
@@ -621,11 +630,13 @@ class DataTab(QWidget):
 
     def _update_extrema(self, values):
         """Update each channel's extrema, skipping missing readings."""
-        for (row, _), value in zip(self.scan_rows, values):
-            if isnan(value):
+        minima = np.fmin.reduce(values, axis=0)
+        maxima = np.fmax.reduce(values, axis=0)
+        for (row, _), low, high in zip(self.scan_rows, minima, maxima):
+            if isnan(low):
                 continue
-            minimum, maximum = self.extrema.get(row, (value, value))
-            self.extrema[row] = min(minimum, value), max(maximum, value)
+            minimum, maximum = self.extrema.get(row, (low, high))
+            self.extrema[row] = min(minimum, low), max(maximum, high)
 
     def _display_values(self, values):
         """Format the readings using the interface decimal separator and channel units."""

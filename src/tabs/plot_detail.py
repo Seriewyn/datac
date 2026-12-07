@@ -1,6 +1,80 @@
 """Select representative samples for dense on-screen curves."""
 
+from math import isfinite
+
 import numpy as np
+
+
+class SampleOverview:
+    """Cache extrema for completed blocks of an append-only series."""
+
+    block_size = 64
+    fanout = 2
+
+    def __init__(self):
+        self.levels = []
+
+    @staticmethod
+    def _summarize(values, indices):
+        low = high = gap = None
+        for index in indices:
+            value = values[index]
+            if not isfinite(value):
+                if gap is None:
+                    gap = index
+            else:
+                if low is None or value < values[low]:
+                    low = index
+                if high is None or value > values[high]:
+                    high = index
+        return tuple(sorted({index for index in (low, high, gap) if index is not None}))
+
+    def indices(self, values, start, stop, budget):
+        """Return ordered representatives plus both endpoints of the visible window."""
+        if stop - start <= budget:
+            return range(start, stop)
+        groups = max(1, budget // 3)
+        size = (stop - start + groups - 1) // groups
+        if size < self.block_size:
+            selected = {start, stop - 1}
+            for index in range(start, stop, size):
+                selected.update(self._summarize(values, range(index, min(stop, index + size))))
+            return sorted(selected)
+        level = 0
+        size = self.block_size
+        blocks = [(size, self._blocks(values, level, size, stop))]
+        while (stop - start) > size * max(1, budget // 4):
+            level += 1
+            size *= self.fanout
+            blocks.append((size, self._blocks(values, level, size, stop)))
+
+        selected = [start]
+        index = start
+        while index < stop:
+            for size, summaries in reversed(blocks):
+                if index % size == 0 and index + size <= stop:
+                    selected.extend(summaries[index // size])
+                    index += size
+                    break
+            else:
+                end = min(stop, (index // self.block_size + 1) * self.block_size)
+                selected.extend(self._summarize(values, range(index, end)))
+                index = end
+        selected.append(stop - 1)
+        return sorted(set(selected))
+
+    def _blocks(self, values, level, size, stop):
+        if level == len(self.levels):
+            self.levels.append([])
+        blocks = self.levels[level]
+        for block in range(len(blocks), stop // size):
+            if level == 0:
+                indices = range(block * size, (block + 1) * size)
+            else:
+                children = self.levels[level - 1][block * self.fanout:(block + 1) * self.fanout]
+                indices = (index for child in children for index in child)
+            blocks.append(self._summarize(values, indices))
+        return blocks
 
 
 def _extreme_indices(values, block_size):

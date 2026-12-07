@@ -86,7 +86,7 @@ Dans **Graphique**, les courbes correspondent aux voies balayées. La colonne **
 
 Sélectionnez plusieurs cellules de la colonne **Marqueur** ou **Style de trait** pour leur appliquer le même choix. Ces colonnes acceptent le copier-coller CSV. Suppr ou Retour arrière rétablit le marqueur rond ou le trait continu.
 
-Par défaut, le graphique affiche les 2 000 dernières mesures par courbe. Réduire le nombre de points affichés améliore les performances. Modifiez la limite ou désactivez-la dans **Options**. DATAC enregistre toutes les mesures.
+Sur le graphique temporel, DATAC adapte le détail à la vue. La vue d’ensemble conserve les minima et maxima par groupes de points. Zoomez pour retrouver les mesures individuelles. Pendant l’acquisition, les axes en mode automatique s’agrandissent par paliers. DATAC enregistre toutes les mesures.
 
 La barre d’outils permet de **Réinitialiser la vue du graphique**, d’**Agrandir le graphique**, de **Zoomer** et d’activer la **Surbrillance des courbes**. Pour zoomer, sélectionnez un rectangle à la souris. Appuyez sur Échap pendant le glisser pour annuler. Si la surbrillance est activée, survolez une courbe ou son entrée de légende pour les faire ressortir. Faites un clic droit sur l’une ou l’autre pour **Isoler cette courbe** ou **Afficher toutes les courbes**. Cette dernière option est aussi disponible via un clic droit sur le graphique.
 

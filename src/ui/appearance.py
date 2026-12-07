@@ -15,7 +15,18 @@ DARK_BACKGROUND = "#1d1f22"
 def application_icon() -> QIcon:
     """Load the platform's DATAC icon, with a transparent PNG fallback."""
     resources = Path(__file__).resolve().parents[1] / "resources"
-    filename = {"win32": "datac.ico", "darwin": "datac.icns"}.get(sys.platform, "logo.svg")
+    if sys.platform == "darwin":
+        logo = QPixmap(str(resources / "logo-1024.png"))
+        if not logo.isNull():
+            canvas = QPixmap(logo.size())
+            canvas.fill(Qt.GlobalColor.transparent)
+            inset_x = logo.width() // 10
+            inset_y = logo.height() // 10
+            with QPainter(canvas) as painter:
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+                painter.drawPixmap(canvas.rect().adjusted(inset_x, inset_y, -inset_x, -inset_y), logo)
+            return QIcon(canvas)
+    filename = "datac.ico" if sys.platform == "win32" else "logo.svg"
     icon = QIcon(str(resources / filename))
     if icon.pixmap(32, 32).isNull():
         return QIcon(str(resources / "logo-1024.png"))

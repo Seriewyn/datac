@@ -86,7 +86,7 @@ Open **Graph** to see the series for the scanned channels. Use **Show** to hide 
 
 Select multiple cells in **Marker** or **Linestyle** to apply a dropdown choice to all selected cells in that column. These columns support CSV copy and paste. Delete or Backspace restores the default circle marker or solid line.
 
-By default, the graph shows the latest 2,000 measurements per curve. Limiting the displayed points improves graph performance. Change the limit or turn it off in **Options**. DATAC records every measurement.
+On the time plot, DATAC adjusts the displayed detail to the view. The overview keeps the minima and maxima of groups of points. Zoom in to see individual readings. During acquisition, automatic axes grow in steps. DATAC records every measurement.
 
 The toolbar above the plot groups **Reset plot view**, **Expand graph**, **Zoom** and **Curve highlighting**. Enable zoom and drag across the plot to set both axis limits. Press Esc during the drag to cancel the selection. Turn on **Curve highlighting** to highlight a curve and its legend entry when you hover over either. Right-click either to **Isolate curve** or **Show all curves**. The plot's context menu also offers **Show all curves**.
 

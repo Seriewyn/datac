@@ -34,14 +34,20 @@ def main():
     )
     parser.add_argument("--graph-opengl", action="store_true", default=True,
                         help="Try hardware OpenGL acceleration for the graph (default).")
+    parser.add_argument("--fps", action="store_true", help="Show the graph's repaint rate.")
     options, qt_args = parser.parse_known_args(sys.argv[1:])
+    if sys.platform == "darwin":
+        from ui.macos import set_application_name
+
+        set_application_name("Datac")
+        QApplication.setApplicationName("Datac")
     app = QApplication([sys.argv[0], *qt_args])
     if sys.platform.startswith("linux"):
         desktop_id = "io.github.seriewyn.datac"
         if QStandardPaths.locate(QStandardPaths.StandardLocation.ApplicationsLocation, f"{desktop_id}.desktop"):
             app.setDesktopFileName(desktop_id)
     app.setWindowIcon(application_icon())
-    window = MainWindow(simulate=options.simulate, graph_opengl=options.graph_opengl)
+    window = MainWindow(simulate=options.simulate, graph_opengl=options.graph_opengl, show_fps=options.fps)
     window.show()
     return app.exec()
 

@@ -59,9 +59,15 @@ class ScalingHighlighter(QSyntaxHighlighter):
 class ScalingEditor(QPlainTextEdit):
     """Use four-space tab stops in the formula source."""
 
-    def __init__(self, source):
-        super().__init__(source)
-        self.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+    def __init__(self, source, parent):
+        super().__init__(source, parent)
+        interface_font = parent.font()
+        font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        if interface_font.pixelSize() > 0:
+            font.setPixelSize(interface_font.pixelSize())
+        else:
+            font.setPointSizeF(interface_font.pointSizeF())
+        self.setFont(font)
         self.setTabStopDistance(INDENT_WIDTH * self.fontMetrics().horizontalAdvance(" "))
         self.highlighter = ScalingHighlighter(self)
 
@@ -90,7 +96,7 @@ class ScalingDialog(QDialog):
         help_label = QLabel(tr("Use x for the raw reading. Available functions: abs, sqrt, exp, log, log10, sin, cos, tan."))
         help_label.setWordWrap(True)
         layout.addWidget(help_label)
-        self.editor = ScalingEditor(source or DEFAULT_SCALING)
+        self.editor = ScalingEditor(source or DEFAULT_SCALING, self)
         self.editor.setAccessibleName(tr("Custom formula"))
         layout.addWidget(self.editor)
 

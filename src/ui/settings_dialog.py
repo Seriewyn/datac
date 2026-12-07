@@ -6,7 +6,7 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QThreadPool, Qt
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QFormLayout, QFrame, QHBoxLayout,
-    QLabel, QLineEdit, QPushButton, QScrollArea, QSlider, QSpinBox, QToolButton, QVBoxLayout, QWidget,
+    QLabel, QLineEdit, QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox, QToolButton, QVBoxLayout, QWidget,
 )
 
 from acquisition.alarm_email import AlarmEmailJob, AlarmEmailSettings
@@ -31,7 +31,7 @@ class SettingsDialog(QDialog):
         self.setWindowTitle(tr("Settings"))
         self.setMinimumWidth(660)
         layout = QVBoxLayout(self)
-        self.resize(690, 740)
+        self.resize(760, 740)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -42,6 +42,7 @@ class SettingsDialog(QDialog):
         form.setContentsMargins(10, 8, 10, 8)
         form.setHorizontalSpacing(16)
         form.setVerticalSpacing(9)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
 
         self.language = self._combo([("English", "en"), ("Français", "fr")],
                                     "interface/language", "en")
@@ -172,7 +173,16 @@ class SettingsDialog(QDialog):
         self._add_separator(form)
 
         self.clipboard = QLineEdit(settings.value("clipboard/csv_separator", ",", type=str))
+        self.clipboard.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.clipboard.setFixedWidth(self.clipboard.fontMetrics().maxWidth() + 24)
         form.addRow(tr("Clipboard CSV separator (one character)"), self.clipboard)
+
+        for field in (folder_row, self.template, self.preview, email_row):
+            policy = field.sizePolicy()
+            policy.setHorizontalPolicy(QSizePolicy.Policy.Expanding)
+            field.setSizePolicy(policy)
+        for field in (self.folder, self.template, self.recipient):
+            field.setMinimumHeight(field.fontMetrics().height() + 12)
 
         self.apply_button = QPushButton(tr("Apply"))
         self.apply_button.setDefault(True)
