@@ -14,6 +14,7 @@ import re
 import matplotlib
 from matplotlib.mathtext import MathTextParser
 from matplotlib.ticker import ScalarFormatter
+import numpy as np
 import pandas as pd
 
 
@@ -22,30 +23,69 @@ import pandas as pd
 
 def read_acquisition(path, row_limit=None):
     """Read the channel headers and samples from a DATAC acquisition."""
+    export_alarms = False
     if path.suffix.casefold() == ".xlsx":
         sheet = pd.read_excel(path, sheet_name="Datac", header=None, dtype=object, keep_default_na=False)
         headers = (tuple(row) for row in sheet.iloc[:, :2].itertuples(index=False, name=None))
         for index, header in enumerate(headers):
-            if header in DATA_HEADERS:
+            if header == (*ALARM_STATUS_MARKER, ""):
+                export_alarms = True
+            if header in DATA_SECONDS_PER_UNIT:
                 labels = sheet.iloc[index, 2:].tolist()
                 while labels and labels[-1] == "":
                     labels.pop()
                 end = None if row_limit is None else index + 1 + row_limit
-                return labels, sheet.iloc[index + 1:end, :len(labels) + 2]
+                data = sheet.iloc[index + 1:end, :len(labels) + 2]
+                return measurement_data(labels, data, export_alarms, DATA_SECONDS_PER_UNIT[header])
     else:
         with path.open(encoding="utf-8-sig", newline="") as stream:
             for row in csv.reader(stream):
-                if tuple(row[:2]) in DATA_HEADERS:
+                if tuple(row) == ALARM_STATUS_MARKER:
+                    export_alarms = True
+                header = tuple(row[:2])
+                if header in DATA_SECONDS_PER_UNIT:
                     labels = row[2:]
                     data = pd.read_csv(stream, header=None, names=range(len(row)),
                                        dtype=str, keep_default_na=False, nrows=row_limit)
-                    return labels, data
+                    return measurement_data(labels, data, export_alarms, DATA_SECONDS_PER_UNIT[header])
     raise ValueError(f"No DATAC measurements found in {path}")
+
+
+def measurement_data(labels, data, export_alarms, seconds_per_unit):
+    if export_alarms:
+        return labels[::2], data.iloc[:, [0, 1, *range(2, len(labels) + 2, 2)]], seconds_per_unit
+    return labels, data, seconds_per_unit
 
 
 def numeric(column):
     """Convert an acquisition column to numbers, accepting decimal commas and points."""
     return pd.to_numeric(column.astype(str).str.replace(",", ".", regex=False), errors="coerce")
+
+
+def plot_coordinates(time, values):
+    """Reproduce the axis transformation active in DATAC at export time."""
+    x = time.to_numpy(dtype=float)
+    y = values.to_numpy(dtype=float)
+    if COORDINATE_MODE in ("derivative", "phase"):
+        with np.errstate(divide="ignore", invalid="ignore"):
+            slope = np.diff(y) / np.diff(x)
+        return (y if COORDINATE_MODE == "phase" else x)[:-1], slope
+    if SUBTRACT_MEAN:
+        y = y - np.mean(y)
+    if COORDINATE_MODE == "fft":
+        if len(x) == 1 or x[-1] == x[0]:
+            return np.array([0.0]), np.array([abs(np.mean(y))])
+        spacing = np.diff(x)
+        if np.any(np.abs(spacing - spacing[0]) > abs(spacing[0]) / 1000):
+            uniform = np.linspace(x[0], x[-1], len(x))
+            y = np.interp(uniform, x, y)
+        interval = (x[-1] - x[0]) / (len(x) - 1)
+        frequencies = np.fft.rfftfreq(len(y), interval)
+        amplitude = np.abs(np.fft.rfft(y) / len(y))
+        if LOG_AXES[0]:
+            return frequencies[1:], amplitude[1:]
+        return frequencies, amplitude
+    return x, y
 
 
 def input_path(filename):
@@ -194,15 +234,19 @@ def main():
     import matplotlib.pyplot as plt
 
     try:
-        labels, data = read_acquisition(data_file, ROW_COUNT if args.input is None else None)
+        labels, data, seconds_per_unit = read_acquisition(data_file, ROW_COUNT if args.input is None else None)
     except (OSError, ValueError, ImportError) as exc:
         parser.error(str(exc))
     if args.input is None and tuple(labels) != ORIGINAL_CHANNELS:
         parser.error("The original channel headers have changed. Use --input to adapt to the current file.")
     if not labels or data.empty:
         parser.error(f"No channel samples found in {data_file}")
-    time = numeric(data.iloc[:, 1]) * 60 / SECONDS_PER_UNIT
+    if POINT_LIMIT is not None:
+        data = data.tail(POINT_LIMIT)
+    time = numeric(data.iloc[:, 1]) * seconds_per_unit / SECONDS_PER_UNIT
     figure, axes = plt.subplots(figsize=FIGURE_SIZE, layout="constrained")
+    if PLOT_ASPECT_RATIO is not None:
+        axes.set_box_aspect(1 / PLOT_ASPECT_RATIO)
     figure.patch.set_facecolor(BACKGROUND)
     axes.set_facecolor(BACKGROUND)
     if args.input is None:
@@ -216,29 +260,38 @@ def main():
             values = values * 1e308 * 1e16
         elif exponent:
             values = values / 10.0 ** exponent
-        axes.plot(time, values, label=curve["label"], color=curve["color"],
+        x, y = plot_coordinates(time, values)
+        axes.plot(x, y, label=curve["label"], color=curve["color"],
                   linestyle=curve["linestyle"], marker=curve["marker"],
-                  linewidth=curve["width"], markersize=curve["marker_size"])
+                  linewidth=curve["width"], markersize=curve["marker_size"], antialiased=False)
     axes.set(xlabel=X_LABEL, ylabel=Y_LABEL)
+    if LOG_AXES[0]:
+        axes.set_xscale("log", nonpositive="mask")
+    if LOG_AXES[1]:
+        axes.set_yscale("log", nonpositive="mask")
     if args.input is None or not AUTO_RANGE[0]:
         axes.set_xlim(X_LIMITS)
-    else:
+    elif COORDINATE_MODE != "phase" and not LOG_AXES[0]:
         axes.set_xlim(left=0)
     if args.input is None or not AUTO_RANGE[1]:
         axes.set_ylim(Y_LIMITS)
     axes.tick_params(colors=FOREGROUND, labelsize=13)
     axes.xaxis.label.set_fontsize(15)
     axes.yaxis.label.set_fontsize(15)
-    for axis in (axes.xaxis, axes.yaxis):
-        formatter = DecimalFormatter(useOffset=False, useLocale=False)
-        formatter.set_scientific(False)
-        axis.set_major_formatter(formatter)
+    for axis, logarithmic in zip((axes.xaxis, axes.yaxis), LOG_AXES):
+        if not logarithmic:
+            formatter = DecimalFormatter(useOffset=False, useLocale=False)
+            formatter.set_scientific(False)
+            axis.set_major_formatter(formatter)
     axes.xaxis.label.set_color(FOREGROUND)
     axes.yaxis.label.set_color(FOREGROUND)
     for spine in axes.spines.values():
         spine.set_color(FOREGROUND)
-    if SHOW_GRID:
-        axes.grid(color=FOREGROUND, alpha=0.25)
+    for axis, enabled in zip(("x", "y"), GRID_AXES):
+        if enabled:
+            axes.grid(True, axis=axis, color=FOREGROUND, alpha=GRID_OPACITY)
+        else:
+            axes.grid(False, axis=axis)
     if axes.lines:
         axes.legend(loc="upper left", bbox_to_anchor=(0, -0.16), frameon=False,
                     labelcolor=FOREGROUND, ncol=LEGEND_COLUMNS, fontsize=13)

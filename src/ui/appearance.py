@@ -1,5 +1,6 @@
 """Application branding, themes and Qt action icons."""
 
+from math import cos, sin, tau
 from pathlib import Path
 import sys
 
@@ -31,6 +32,11 @@ def action_icon(palette, symbol, size=18, *, stroke=2):
         "stop": ("#f12d47", "#ff5268"),
         "cross": ("#a5303d", "#ff969d"),
         "retry": ("#2561a4", "#8cc5ff"),
+        "expand": ("#202328", "#ffffff"),
+        "collapse": ("#202328", "#ffffff"),
+        "zoom": ("#202328", "#ffffff"),
+        "highlight": ("#202328", "#ffffff"),
+        "gear": ("#202328", "#ffffff"),
     }
     icon = QIcon()
     for mode in (QIcon.Mode.Normal, QIcon.Mode.Disabled):
@@ -50,8 +56,37 @@ def action_icon(palette, symbol, size=18, *, stroke=2):
                 painter.drawLine(QPointF(5, 5), QPointF(13, 13))
                 painter.drawLine(QPointF(13, 5), QPointF(5, 13))
             elif symbol == "retry":
-                painter.drawArc(QRectF(3, 3, 12, 12), 40 * 16, 275 * 16)
-                painter.drawPolyline(QPolygonF([QPointF(11, 4), QPointF(15, 5), QPointF(15, 1)]))
+                painter.drawArc(QRectF(3, 3, 12, 12), 45 * 16, 285 * 16)
+                painter.drawPolyline(QPolygonF([
+                    QPointF(9.5, 4.75), QPointF(13.25, 4.75), QPointF(13.25, 1),
+                ]))
+            elif symbol in ("expand", "collapse"):
+                points = ((2, 7, 2, 2, 7, 2) if symbol == "expand" else (2, 7, 7, 7, 7, 2))
+                corner = [QPointF(x, y) for x, y in zip(points[::2], points[1::2])]
+                for flip_x in (False, True):
+                    for flip_y in (False, True):
+                        painter.drawPolyline(QPolygonF([
+                            QPointF(18 - p.x() if flip_x else p.x(), 18 - p.y() if flip_y else p.y())
+                            for p in corner
+                        ]))
+            elif symbol == "zoom":
+                painter.drawEllipse(QRectF(2, 2, 10, 10))
+                painter.drawLine(QPointF(11, 11), QPointF(16, 16))
+            elif symbol == "highlight":
+                painter.drawPolygon(QPolygonF([
+                    QPointF(7, 3), QPointF(8.5, 7.5), QPointF(13, 9), QPointF(8.5, 10.5),
+                    QPointF(7, 15), QPointF(5.5, 10.5), QPointF(1, 9), QPointF(5.5, 7.5),
+                ]))
+                painter.drawLine(QPointF(14, 2), QPointF(14, 6))
+                painter.drawLine(QPointF(12, 4), QPointF(16, 4))
+            elif symbol == "gear":
+                points = []
+                for tooth in range(8):
+                    for offset, radius in ((-0.36, 5.8), (-0.20, 7.6), (0.20, 7.6), (0.36, 5.8)):
+                        angle = tau * (tooth + offset) / 8
+                        points.append(QPointF(9 + radius * cos(angle), 9 + radius * sin(angle)))
+                painter.drawPolygon(QPolygonF(points))
+                painter.drawEllipse(QRectF(6.5, 6.5, 5, 5))
             else:
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(color)
@@ -67,19 +102,39 @@ def action_icon(palette, symbol, size=18, *, stroke=2):
 
 
 def apply_theme(app, theme):
-    """Apply the system, light or dark palette to the Qt application."""
+    """Apply DATAC's light or dark palette, following the system in Auto mode."""
     if app is None:
         return
     hints = app.styleHints()
+    if not hasattr(app, "_datac_theme_mode") and hasattr(hints, "colorSchemeChanged"):
+        def system_theme_changed():
+            if app._datac_theme_mode == "auto":
+                _apply_auto_theme(app)
+
+        # Qt updates the system palette after emitting colorSchemeChanged.
+        hints.colorSchemeChanged.connect(system_theme_changed, Qt.ConnectionType.QueuedConnection)
+    app._datac_theme_mode = theme if theme in ("light", "dark") else "auto"
     if hasattr(hints, "setColorScheme"):
         schemes = {"light": Qt.ColorScheme.Light, "dark": Qt.ColorScheme.Dark}
-        hints.setColorScheme(schemes.get(theme, Qt.ColorScheme.Unknown))
+        hints.setColorScheme(schemes.get(app._datac_theme_mode, Qt.ColorScheme.Unknown))
 
-    if theme not in ("light", "dark"):
-        app.setPalette(QPalette())
-        return
+    if app._datac_theme_mode == "auto":
+        _apply_auto_theme(app)
+    else:
+        _apply_datac_palette(app, dark=theme == "dark")
 
-    dark = theme == "dark"
+
+def _apply_auto_theme(app):
+    hints = app.styleHints()
+    scheme = hints.colorScheme() if hasattr(hints, "colorScheme") else None
+    if scheme is None or scheme == Qt.ColorScheme.Unknown:
+        dark = app.style().standardPalette().window().color().lightness() < 128
+    else:
+        dark = scheme == Qt.ColorScheme.Dark
+    _apply_datac_palette(app, dark=dark)
+
+
+def _apply_datac_palette(app, *, dark):
     role = QPalette.ColorRole
     palette = QPalette()
     colors = {

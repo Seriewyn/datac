@@ -1,20 +1,25 @@
 from datetime import datetime
+from email.errors import MessageError
 import os
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QEvent, QThreadPool, Qt
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QFormLayout, QFrame, QHBoxLayout,
-    QLabel, QLineEdit, QPushButton, QSlider, QToolButton, QWidget,
+    QApplication, QCheckBox, QComboBox, QDialog, QFormLayout, QFrame, QHBoxLayout,
+    QLabel, QLineEdit, QPushButton, QScrollArea, QSlider, QSpinBox, QToolButton, QVBoxLayout, QWidget,
 )
 
+from acquisition.alarm_email import AlarmEmailJob, AlarmEmailSettings
 from acquisition.files import acquisition_filename, acquisition_template
 from ui.appearance import action_icon, apply_theme
 from ui.file_dialog import choose_file
 from ui.file_icons import file_dialog_icon
 from localization import tr
 from ui.messages import MessageBox
-from preferences import FONT_SIZE_KEY, MAX_FONT_SIZE, MIN_FONT_SIZE, dialog_directory, interface_font_size
+from preferences import (
+    ALARM_EMAIL_DELAY_KEY, ALARMS_ENABLED_KEY, EXPORT_ALARMS_KEY, FONT_SIZE_KEY, MAX_FONT_SIZE,
+    MIN_FONT_SIZE, dialog_directory, interface_font_size,
+)
 
 
 class SettingsDialog(QDialog):
@@ -25,8 +30,16 @@ class SettingsDialog(QDialog):
         self.settings = settings
         self.setWindowTitle(tr("Settings"))
         self.setMinimumWidth(660)
-        form = QFormLayout(self)
-        form.setContentsMargins(20, 18, 20, 18)
+        layout = QVBoxLayout(self)
+        self.resize(690, 740)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        layout.addWidget(scroll)
+        fields = QWidget()
+        scroll.setWidget(fields)
+        form = QFormLayout(fields)
+        form.setContentsMargins(10, 8, 10, 8)
         form.setHorizontalSpacing(16)
         form.setVerticalSpacing(9)
 
@@ -90,9 +103,74 @@ class SettingsDialog(QDialog):
         self.preview.setStyleSheet("QLabel { background: palette(alternate-base); padding: 8px; border-radius: 4px; }")
         form.addRow(tr("Preview"), self.preview)
         self._add_separator(form)
+        self.alarms_enabled = QCheckBox()
+        self.alarms_enabled.setChecked(settings.value(ALARMS_ENABLED_KEY, False, type=bool))
+        alarm_label = QLabel(tr("Enable alarms"))
+        alarm_label.setBuddy(self.alarms_enabled)
+        self.alarms_enabled.setAccessibleName(alarm_label.text())
+        form.addRow(alarm_label, self.alarms_enabled)
 
-        self.decimal = self._combo([(".", "."), (",", ",")], "acquisition/decimal_separator", ".")
-        form.addRow(tr("Decimal separator"), self.decimal)
+        self.export_alarms = QCheckBox()
+        self.export_alarms.setChecked(settings.value(EXPORT_ALARMS_KEY, False, type=bool))
+        form.addRow(tr("Include alarms in exports"), self.export_alarms)
+        export_label = form.labelForField(self.export_alarms)
+        for widget in (self.export_alarms, export_label):
+            widget.setEnabled(self.alarms_enabled.isChecked())
+            self.alarms_enabled.toggled.connect(widget.setEnabled)
+
+        self._add_separator(form)
+        mail = AlarmEmailSettings.load(settings)
+        self.recipient = QLineEdit(mail.recipient)
+        self.test_mail = QPushButton(tr("Test"))
+        self.test_mail.clicked.connect(self._send_test_email)
+        self.test_mail_job = None
+        email_row = QWidget()
+        email_layout = QHBoxLayout(email_row)
+        email_layout.setContentsMargins(0, 0, 0, 0)
+        email_layout.addWidget(self.recipient, stretch=1)
+        email_layout.addWidget(self.test_mail)
+        self.smtp_host = QLineEdit(mail.host)
+        self.smtp_port = QSpinBox()
+        self.smtp_port.setRange(1, 65535)
+        self.smtp_port.setValue(mail.port)
+        self.smtp_sender = QLineEdit(mail.sender)
+        self.smtp_username = QLineEdit(mail.username)
+        self.smtp_password = QLineEdit(mail.password)
+        self.smtp_password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.smtp_password.setToolTip(tr("Kept in memory until Datac closes."))
+        self.email_delay = QSpinBox()
+        self.email_delay.setRange(0, 1440)
+        self.email_delay.setSuffix(" min")
+        self.email_delay.setValue(settings.value(ALARM_EMAIL_DELAY_KEY, 30, type=int))
+        form.addRow(tr("Email address"), email_row)
+        email_label = form.labelForField(email_row)
+        email_label.setBuddy(self.recipient)
+
+        self.advanced_email = QToolButton()
+        self.advanced_email.setText(tr("Advanced options"))
+        self.advanced_email.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.advanced_email.setArrowType(Qt.ArrowType.RightArrow)
+        self.advanced_email.setCheckable(True)
+        form.addRow(self.advanced_email)
+        form.setAlignment(self.advanced_email, Qt.AlignmentFlag.AlignLeft)
+        self.email_options = QWidget()
+        advanced_form = QFormLayout(self.email_options)
+        advanced_form.setContentsMargins(0, 0, 0, 0)
+        for label, field in (
+            ("SMTP server", self.smtp_host), ("SMTP port", self.smtp_port),
+            ("SMTP sender", self.smtp_sender), ("SMTP username", self.smtp_username),
+            ("SMTP password (session only)", self.smtp_password),
+            ("Minimum time between emails", self.email_delay),
+        ):
+            advanced_form.addRow(tr(label), field)
+        form.addRow(self.email_options)
+        self.email_options.hide()
+        self.advanced_email.toggled.connect(self._show_advanced_email)
+        for widget in (email_row, email_label, self.advanced_email, self.email_options):
+            widget.setEnabled(self.alarms_enabled.isChecked())
+            self.alarms_enabled.toggled.connect(widget.setEnabled)
+        self._add_separator(form)
+
         self.clipboard = QLineEdit(settings.value("clipboard/csv_separator", ",", type=str))
         form.addRow(tr("Clipboard CSV separator (one character)"), self.clipboard)
 
@@ -103,11 +181,67 @@ class SettingsDialog(QDialog):
         actions = QHBoxLayout()
         actions.addStretch()
         actions.addWidget(self.apply_button)
-        form.addRow(actions)
+        layout.addLayout(actions)
         self.template.textChanged.connect(self._update_preview)
         self.file_format.currentIndexChanged.connect(self._update_preview)
         self.file_format.currentIndexChanged.connect(self._warn_xlsx_recording)
         self._update_preview()
+
+    def _mail_settings(self):
+        return AlarmEmailSettings(
+            self.recipient.text().strip(), self.smtp_host.text().strip(), self.smtp_port.value(),
+            self.smtp_sender.text().strip(), self.smtp_username.text().strip(), self.smtp_password.text(),
+        )
+
+    def _show_advanced_email(self, expanded):
+        self.advanced_email.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
+        self.email_options.setVisible(expanded)
+
+    def _show_smtp_settings(self, config):
+        self.smtp_host.setText(config.host)
+        self.smtp_port.setValue(config.port)
+        self.smtp_username.setText(config.username)
+
+    def _send_test_email(self):
+        try:
+            config = self._mail_settings().for_test()
+        except (ValueError, MessageError):
+            MessageBox.warning(self, tr("Email"), tr("Enter a valid email address first."))
+            return
+        if config.username and not config.authentication_password():
+            self._show_smtp_settings(config)
+            self.advanced_email.setChecked(True)
+            MessageBox.warning(
+                self, tr("Email"),
+                tr("Enter the sending account’s SMTP or app password in Advanced options."),
+            )
+            self.smtp_password.setFocus()
+            return
+        self.test_mail.setEnabled(False)
+        self.recipient.setReadOnly(True)
+        self.email_options.setEnabled(False)
+        self.test_mail_job = AlarmEmailJob(
+            config, tr("Datac alarm test"), tr("This is an automatic test email from Datac."),
+        )
+        self.test_mail_job.result.finished.connect(self._test_email_finished)
+        QThreadPool.globalInstance().start(self.test_mail_job)
+
+    def _test_email_finished(self, success):
+        config = self.test_mail_job.settings
+        self.test_mail_job = None
+        self.test_mail.setEnabled(True)
+        self.recipient.setReadOnly(False)
+        self.email_options.setEnabled(self.alarms_enabled.isChecked())
+        if not self.isVisible():
+            return
+        if success:
+            self._show_smtp_settings(config)
+            MessageBox.information(self, tr("Email"), tr("An automatic test email was sent."))
+        else:
+            if config.username:
+                self._show_smtp_settings(config)
+            self.advanced_email.setChecked(True)
+            MessageBox.warning(self, tr("Email"), tr("Email could not be sent. Check the SMTP settings."))
 
     def _warn_xlsx_recording(self):
         """Explain the temporary CSV journal when XLSX recording is selected."""
@@ -183,7 +317,10 @@ class SettingsDialog(QDialog):
         self.settings.setValue("acquisition/directory", str(Path(os.path.expanduser(folder)).absolute()))
         self.settings.setValue("acquisition/filename_template", self.template.text().strip())
         self.settings.setValue("acquisition/format", self.file_format.currentData())
-        self.settings.setValue("acquisition/decimal_separator", self.decimal.currentData())
         self.settings.setValue("clipboard/csv_separator", separator)
+        self.settings.setValue(ALARMS_ENABLED_KEY, self.alarms_enabled.isChecked())
+        self.settings.setValue(EXPORT_ALARMS_KEY, self.export_alarms.isChecked())
+        self.settings.setValue(ALARM_EMAIL_DELAY_KEY, self.email_delay.value())
+        self._mail_settings().save(self.settings)
         apply_theme(QApplication.instance(), self.theme.currentData())
         self.accept()

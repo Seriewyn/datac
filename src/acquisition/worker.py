@@ -8,10 +8,16 @@ from time import monotonic
 from PySide6.QtCore import QSettings, QThread, Signal
 from pyvisa import VisaIOError
 
-from acquisition.files import AcquisitionRecorder, AcquisitionSample, RecordingError, scanned_channels
+from acquisition.files import alarm_code, AcquisitionRecorder, AcquisitionSample, RecordingError, scanned_channels
+from acquisition.scaling import parse_scaling
 from instruments.drivers import scan_device
 from instruments.serial_probe import SerialGuess
+from instruments.simulator import SimulatedScanner
 from localization import tr
+
+
+READINGS_INTERVAL = 0.05
+MAX_READINGS_BATCH = 256
 
 
 class ScanWorker(QThread):
@@ -24,20 +30,24 @@ class ScanWorker(QThread):
     serial_choice_requested = Signal(str, str, str, str, str)
     detected_serial_settings_accepted = Signal(str, object)
 
-    def __init__(self, acquisition, delay, interval, duration, path, decimal, replace_existing, parent=None):
+    def __init__(self, acquisition, delay, interval, duration, path, replace_existing, parent=None,
+                 *, simulate=0, continuation=None, alarms_enabled=False):
         """Store timing, destination and cancellation state for the acquisition."""
         super().__init__(parent)
         self.acquisition = acquisition
+        self.alarms_enabled = alarms_enabled
         self.delay = delay
         self.interval = interval
         self.duration = duration
         self.path = path
-        self.decimal = decimal
         self.replace_existing = replace_existing
+        self.simulate = simulate
+        self.continuation = continuation
         self.cancelled = Event()
         self.state_changed = Condition()
         self.paused = False
         self.serial_choice = None
+        self.scaling_functions = {}
 
     def choose_serial_settings(self, choice):
         """Deliver the selected recovery action to the waiting worker."""
@@ -140,6 +150,7 @@ class ScanWorker(QThread):
         scans = []
         presence = {}
         unavailable = []
+        simulated_devices = {device.resource_name: device for device in SimulatedScanner.connected(self.simulate)}
         for instrument in self.acquisition.instruments:
             channels = scanned_channels(instrument)
             if not channels:
@@ -147,7 +158,12 @@ class ScanWorker(QThread):
             if self.cancelled.is_set():
                 return None
             try:
-                device = scan_device(instrument)
+                if self.simulate:
+                    device = simulated_devices.get(instrument.port)
+                    if device is None:
+                        raise ValueError(tr("This instrument is unavailable in simulation mode."))
+                else:
+                    device = scan_device(instrument)
                 stack.callback(device.close)
                 if not self._verify_connection(device, instrument):
                     return None
@@ -185,8 +201,18 @@ class ScanWorker(QThread):
                 return None
             for channel, value in zip(channels, readings):
                 if channel.scale:
-                    a, b, c = map(float, channel.coefficients)
-                    value = (a * value + b) * value + c
+                    if channel.custom_formula:
+                        source = channel.custom_formula
+                        try:
+                            if source not in self.scaling_functions:
+                                self.scaling_functions[source] = parse_scaling(source)[1]
+                            value = self.scaling_functions[source](value)
+                        except (ArithmeticError, ValueError) as exc:
+                            raise ValueError(tr("Invalid custom formula on channel {channel}: {error}",
+                                                channel=channel.spec.number, error=exc)) from exc
+                    else:
+                        a, b, c = map(float, channel.coefficients)
+                        value = (c * value + b) * value + a
                 values.append(value)
         return values
 
@@ -194,25 +220,53 @@ class ScanWorker(QThread):
         """Record complete sweeps until the deadline or cancellation, allowing pauses."""
         deadline = monotonic() + self.duration
         first_reading_at = None
-        while not self.cancelled.is_set() and monotonic() < deadline:
-            if self.paused:
-                for device, _ in scans:
-                    device.pause_scan()
-                paused_at = monotonic()
-                self._wait_until_resumed()
-                deadline += monotonic() - paused_at
-                continue
-            started = monotonic()
-            timestamp = datetime.now()
-            values = self._read_sweep(scans)
-            if values is None or self.interrupted():
-                continue
-            if first_reading_at is None:
-                first_reading_at = started
-            minutes = (started - first_reading_at) / 60
-            recorder.write(timestamp, minutes, values)
-            self.readings_ready.emit(AcquisitionSample(timestamp, minutes, values))
-            self._wait(min(started + self.interval, deadline) - monotonic())
+        elapsed_offset = 0.0
+        next_publish = monotonic()
+        pending = []
+
+        def publish():
+            if pending:
+                self.readings_ready.emit(pending.copy())
+                pending.clear()
+
+        channels = [channel for _, channels in scans for channel in channels]
+        check_alarms = self.alarms_enabled or self.acquisition.export_alarms
+        limits = [channel.alarm_limits() for channel in channels] if check_alarms else []
+        stop_rows = [row for row, channel in enumerate(channels)
+                     if self.alarms_enabled and channel.alarm_stop]
+        try:
+            while not self.cancelled.is_set() and monotonic() < deadline:
+                if self.paused:
+                    publish()
+                    for device, _ in scans:
+                        device.pause_scan()
+                    paused_at = monotonic()
+                    self._wait_until_resumed()
+                    deadline += monotonic() - paused_at
+                    continue
+                started = monotonic()
+                timestamp = datetime.now()
+                values = self._read_sweep(scans)
+                if values is None or self.interrupted():
+                    continue
+                if first_reading_at is None:
+                    first_reading_at = started
+                    if self.continuation:
+                        gap = (timestamp - self.continuation.timestamp).total_seconds()
+                        elapsed_offset = self.continuation.minutes + max(gap, 0.001) / 60
+                minutes = elapsed_offset + (started - first_reading_at) / 60
+                codes = [alarm_code(value, *limit) for value, limit in zip(values, limits)] if check_alarms else None
+                recorder.write(timestamp, minutes, values, codes if self.acquisition.export_alarms else None)
+                pending.append(AcquisitionSample(timestamp, minutes, values, codes))
+                if any(codes[row] for row in stop_rows):
+                    break
+                recorded_at = monotonic()
+                if recorded_at >= next_publish or len(pending) >= MAX_READINGS_BATCH:
+                    publish()
+                    next_publish = recorded_at + READINGS_INTERVAL
+                self._wait(min(started + self.interval, deadline) - recorded_at)
+        finally:
+            publish()
 
     def run(self):
         """Verify and configure the instruments, then record and emit each complete sweep."""
@@ -240,7 +294,8 @@ class ScanWorker(QThread):
                     return
                 recorder = stack.enter_context(AcquisitionRecorder(
                     self.path, self.acquisition.instruments, self.acquisition.columns,
-                    self.decimal, self.replace_existing,
+                    self.replace_existing, continuation=self.continuation,
+                    export_alarms=self.acquisition.export_alarms,
                 ))
                 self._record_sweeps(scans, recorder)
             self.recording_completed.emit(str(self.path))

@@ -22,7 +22,7 @@ def _normalize_math(text):
 
 
 @lru_cache(maxsize=256)
-def _formula_path(text):
+def _formula_path(text, math_fontfamily=None):
     """Parse and cache the glyph outlines for a valid MathText label."""
     if len(re.findall(r"(?<!\\)\$", text)) < 2:
         return None
@@ -32,7 +32,8 @@ def _formula_path(text):
         from matplotlib.textpath import TextPath
 
         glyphs = TextPath((0, 0), text, size=MATH_TEXT_SIZE,
-                          prop=FontProperties(family="DejaVu Sans"), usetex=False)
+                          prop=FontProperties(family="DejaVu Sans", math_fontfamily=math_fontfamily),
+                          usetex=False)
     except (ImportError, ValueError):
         return None
     path = QPainterPath()
@@ -51,9 +52,40 @@ def _formula_path(text):
     return path if not path.isEmpty() else None
 
 
-def formula_path(text):
+def formula_path(text, math_fontfamily=None):
     """Return a cached outline for the label when it contains supported math."""
-    return _formula_path(_normalize_math(text))
+    return _formula_path(_normalize_math(text), math_fontfamily)
+
+
+def draw_formula_path(painter, path, rect, color, preferred_scale, *, elide=False):
+    """Draw a formula and optionally clip it horizontally with an ellipsis."""
+    if rect.isEmpty():
+        return
+    bounds = path.boundingRect()
+    scale = min(preferred_scale, rect.height() / bounds.height())
+    content = QRectF(rect)
+    if bounds.width() * scale > rect.width():
+        if elide:
+            ellipsis = "…"
+            ellipsis_width = painter.fontMetrics().horizontalAdvance(ellipsis)
+            content.setRight(max(content.left(), content.right() - ellipsis_width))
+            painter.save()
+            painter.setClipRect(rect, Qt.ClipOperation.IntersectClip)
+            painter.setPen(color)
+            painter.drawText(rect, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, ellipsis)
+            painter.restore()
+        else:
+            scale = rect.width() / bounds.width()
+
+    left = content.left() + max(0, (content.width() - bounds.width() * scale) / 2)
+    painter.save()
+    painter.setClipRect(content, Qt.ClipOperation.IntersectClip)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.translate(left, content.center().y())
+    painter.scale(scale, scale)
+    painter.translate(-bounds.left(), -bounds.center().y())
+    painter.fillPath(path, color)
+    painter.restore()
 
 
 def matplotlib_label(text):
@@ -82,18 +114,8 @@ class ChannelNameDelegate(QStyledItemDelegate):
         style.drawControl(QStyle.ControlElement.CE_ItemViewItem, cell, painter, view)
         role = (QPalette.ColorRole.HighlightedText if cell.state & QStyle.StateFlag.State_Selected
                 else QPalette.ColorRole.Text)
-        bounds = path.boundingRect()
-        scale = min(0.84 * cell.fontMetrics.height() / MATH_TEXT_SIZE,
-                    max(1, cell.rect.width() - 8) / bounds.width(),
-                    max(1, cell.rect.height() - 4) / bounds.height())
-        painter.save()
-        painter.setClipRect(cell.rect, Qt.ClipOperation.IntersectClip)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.translate(QRectF(cell.rect).center())
-        painter.scale(scale, scale)
-        painter.translate(-bounds.center())
-        painter.fillPath(path, cell.palette.color(role))
-        painter.restore()
+        draw_formula_path(painter, path, cell.rect.adjusted(4, 2, -4, -2),
+                          cell.palette.color(role), 0.84 * cell.fontMetrics.height() / MATH_TEXT_SIZE)
 
 
 class ChannelTooltip(QWidget):

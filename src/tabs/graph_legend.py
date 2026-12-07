@@ -2,7 +2,7 @@
 
 import pyqtgraph as pg
 from pyqtgraph.graphicsItems.ScatterPlotItem import drawSymbol
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter
 from PySide6.QtWidgets import QGraphicsProxyWidget, QScrollBar, QSizePolicy
 
@@ -17,10 +17,13 @@ GRAPH_TEXT_SIZE = MATH_TEXT_SIZE + 1
 
 class GraphLegend(pg.GraphicsWidget):
     """Paint curve samples and cached label outlines in a scrollable plot legend."""
+    curve_menu_requested = Signal(object, object)
+
     def __init__(self):
         """Set the legend dimensions, font and scroll bars."""
         super().__init__()
         self.entries = []
+        self.highlighted_curve = None
         self.text_color = QColor()
         self.font = QFont()
         self.font.setPixelSize(GRAPH_TEXT_SIZE)
@@ -130,6 +133,32 @@ class GraphLegend(pg.GraphicsWidget):
         else:
             super().wheelEvent(event)
 
+    def curve_at(self, scene_position):
+        """Find the legend entry under the pointer, accounting for scroll offsets."""
+        position = self.mapFromScene(scene_position)
+        if not self.body.contains(position):
+            return None
+        x = position.x() + self.horizontal.value()
+        y = position.y() + self.vertical.value()
+        row = int(y // self.row_height)
+        columns = len(self.column_widths)
+        for column, width in enumerate(self.column_widths):
+            if 0 <= x < width:
+                index = row * columns + column
+                if index < len(self.entries) and x < self.entries[index][3]:
+                    return self.entries[index][0]
+                return None
+            x -= width + COLUMN_SPACING
+        return None
+
+    def mouseClickEvent(self, event):
+        """Open the curve menu when a legend entry is right-clicked."""
+        if event.button() == Qt.MouseButton.RightButton:
+            curve = self.curve_at(event.scenePos())
+            if curve is not None:
+                event.accept()
+                self.curve_menu_requested.emit(curve, event.screenPos().toPoint())
+
     def paint(self, painter, *args):
         """Draw the visible part of the legend at the current scroll position."""
         painter.save()
@@ -149,14 +178,19 @@ class GraphLegend(pg.GraphicsWidget):
         offsets = [0]
         for width in self.column_widths[:-1]:
             offsets.append(offsets[-1] + width + COLUMN_SPACING)
-        for index, (curve, text, formula, _) in enumerate(self.entries):
+        for index, (curve, text, formula, entry_width) in enumerate(self.entries):
             row, column = divmod(index, columns)
             y = row * self.row_height
             if height is not None and (y + self.row_height < top or y > top + height):
                 continue
             x = offsets[column]
             center = y + self.row_height / 2
+            if height is not None and curve is self.highlighted_curve:
+                highlight = QColor(self.text_color)
+                highlight.setAlpha(42)
+                painter.fillRect(QRectF(x, y, entry_width, self.row_height), highlight)
             opts = curve.opts
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
             painter.setPen(opts["pen"])
             painter.drawLine(QPointF(x + 2, center), QPointF(x + 22, center))
             if opts["symbol"] is not None:
@@ -164,6 +198,7 @@ class GraphLegend(pg.GraphicsWidget):
                 painter.translate(x + 12, center)
                 drawSymbol(painter, opts["symbol"], opts["symbolSize"], opts["symbolPen"], opts["symbolBrush"])
                 painter.restore()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             if formula is None:
                 painter.setPen(self.text_color)
                 text_rect = QRectF(x + 27, y, self.column_widths[column] - 27, self.row_height)

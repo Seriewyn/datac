@@ -1,7 +1,7 @@
 [Setup]
 AppId=DATAC
 AppName=DATAC
-AppVersion=1.0
+AppVersion=1.1
 DefaultDirName={localappdata}\Programs\DATAC
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
@@ -9,7 +9,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 SetupIconFile=src\resources\datac.ico
 UninstallDisplayIcon={app}\DATAC.exe
 OutputDir=dist
-OutputBaseFilename=DATAC-Setup-1.0-windows-x86_64
+OutputBaseFilename=DATAC-Setup-1.1-windows-x86_64
 WizardStyle=modern
 
 [Files]

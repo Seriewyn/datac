@@ -2,28 +2,30 @@
 
 from datetime import datetime
 from importlib.util import find_spec
-from math import isnan
+from math import isfinite, isnan
 import os
 from pathlib import Path
 import sys
+from time import monotonic
 
-from PySide6.QtCore import QEvent, QSettings, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QSettings, QSize, QThreadPool, Qt, QTimer, Signal
 from PySide6.QtGui import QFontInfo
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDoubleSpinBox, QGridLayout, QHeaderView,
+    QAbstractItemView, QApplication, QComboBox, QDoubleSpinBox, QGridLayout, QHeaderView,
     QLabel, QTableWidget, QTableWidgetItem, QToolButton,
     QHBoxLayout, QVBoxLayout, QWidget,
 )
 
+from acquisition.alarm_email import AlarmEmailJob, AlarmEmailSettings
 from acquisition.files import (
-    AcquisitionData, acquisition_columns, acquisition_filename, acquisition_template,
-    instrument_display_name, scanned_channels,
+    AcquisitionData, RecordingContinuation, acquisition_columns, acquisition_filename,
+    acquisition_snapshot, alarm_code, acquisition_template, instrument_display_name, scanned_channels,
 )
 from acquisition.worker import ScanWorker
 from ui.appearance import action_icon
 from ui.file_dialog import confirm_file_replacement
 from preferences import (
-    DEFAULT_FONT_SIZE, decimal_locale, dialog_directory, display_decimal, interface_decimal_separator,
+    ALARM_EMAIL_DELAY_KEY, ALARMS_ENABLED_KEY, EXPORT_ALARMS_KEY, DEFAULT_FONT_SIZE, decimal_locale, dialog_directory, display_decimal, interface_decimal_separator,
 )
 from tabs.math_text import ChannelNameDelegate
 from tabs.table_style import style_table
@@ -45,23 +47,36 @@ class TimingSpinBox(QDoubleSpinBox):
 
 class DataTab(QWidget):
     """Manage acquisition timing, controls and the latest measurements."""
-    dataSignal = Signal(list)
+    dataSignal = Signal(object)
     scan_channels_changed = Signal(list)
     acquisition_active = Signal(bool)
+    alarm_display_changed = Signal()
     presence_checked = Signal(dict)
     detected_serial_settings_accepted = Signal(str, object)
 
-    def __init__(self, get_instruments, parent=None):
+    ALARM_COLUMN = 7
+
+    def __init__(self, get_instruments, parent=None, *, simulate=0):
         """Build the timing controls and read-only measurement table."""
         super().__init__(parent)
         self.get_instruments = get_instruments
+        self.simulate = simulate
         self.is_port_present = lambda port: True
         self.scan_rows = []
         self.extrema = {}
+        self.alarms_enabled = False
+        self.alarm_channels = {}
+        self.active_alarms = {}
+        self.last_alarm = None
+        self.last_alarm_email_at = float("-inf")
+        self.alarm_email_job = None
+        self.alarm_email_failed = False
         self.acquisition = None
         self.worker = None
         self.restart_requested = False
         self.serial_dialog = None
+        self.readings_timer = QTimer(self, interval=100, singleShot=True)
+        self.readings_timer.timeout.connect(self._refresh_readings_table)
 
         page = QHBoxLayout(self)
         page.addStretch(1)
@@ -102,7 +117,14 @@ class DataTab(QWidget):
         settings.addLayout(controls, 0, 5, 3, 1)
         layout.addWidget(timing, alignment=Qt.AlignmentFlag.AlignHCenter)
 
-        self.table = QTableWidget(0, 7)
+        self.alarm_notice = QLabel()
+        self.alarm_notice.setTextFormat(Qt.TextFormat.PlainText)
+        self.alarm_notice.setWordWrap(True)
+        self.alarm_notice.hide()
+        layout.addWidget(self.alarm_notice)
+
+        self.table = QTableWidget(0, self.ALARM_COLUMN + 1)
+        self.table.setColumnHidden(self.ALARM_COLUMN, True)
         style_table(self.table)
         self.table.setItemDelegateForColumn(2, ChannelNameDelegate(self.table))
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -117,7 +139,7 @@ class DataTab(QWidget):
 
     def retranslate(self):
         """Refresh acquisition headers, timing labels and function names."""
-        headers = ("Instrument", "Channel number", "Channel name", "Function", "Value", "Minimum", "Maximum")
+        headers = ("Instrument", "Channel number", "Channel name", "Function", "Value", "Minimum", "Maximum", "Alarm")
         self.table.setHorizontalHeaderLabels([tr(header) for header in headers])
         self._resize_channel_number_column()
         for mode, value, unit in (self.start, self.end, self.interval):
@@ -127,6 +149,7 @@ class DataTab(QWidget):
         for row in range(self.table.rowCount()):
             item = self.table.item(row, 3)
             item.setText(tr(item.data(Qt.ItemDataRole.UserRole)))
+        self._refresh_alarms()
 
     def _resize_channel_number_column(self):
         """Keep the channel number heading readable in the current language and font."""
@@ -205,6 +228,7 @@ class DataTab(QWidget):
     def showEvent(self, event):
         """Refresh Play availability when visiting the acquisition tab."""
         super().showEvent(event)
+        self._refresh_readings_table()
         if self.worker is None:
             self.update_play_availability()
 
@@ -222,8 +246,12 @@ class DataTab(QWidget):
 
     def _initialize_table(self, instruments):
         """Add checked channels to the table and send their metadata to the graph."""
+        self.readings_timer.stop()
         self.scan_rows = []
         self.extrema.clear()
+        self.alarm_channels.clear()
+        self.active_alarms.clear()
+        self.last_alarm = None
         graph_channels = []
         self.table.clearSpans()
         self.table.setRowCount(0)
@@ -235,7 +263,7 @@ class DataTab(QWidget):
                 self.table.insertRow(row)
                 values = (
                     name if row == first_row else "",
-                    str(channel.spec.number), channel.name, tr(channel.function), "", "", "",
+                    str(channel.spec.number), channel.name, tr(channel.function), "", "", "", "",
                 )
                 for column, value in enumerate(values):
                     item = QTableWidgetItem(value)
@@ -245,10 +273,13 @@ class DataTab(QWidget):
                         item.setData(Qt.ItemDataRole.UserRole, channel.function)
                     self.table.setItem(row, column, item)
                 self.scan_rows.append((row, channel.unit))
+                if channel.alarm_minimum or channel.alarm_maximum:
+                    self.alarm_channels[row] = (name, channel, *channel.alarm_limits())
                 graph_channels.append((instrument.port, name, channel.spec.number, channel.name, channel.unit))
             row_count = self.table.rowCount() - first_row
             if row_count > 1:
                 self.table.setSpan(first_row, 0, row_count, 1)
+        self._refresh_alarms()
         self.scan_channels_changed.emit(graph_channels)
 
     def load_acquisition(self, acquisition):
@@ -257,10 +288,12 @@ class DataTab(QWidget):
         self._initialize_table(acquisition.instruments if self.acquisition is not None else [])
         if self.acquisition is not None:
             for sample in acquisition.samples:
+                if self.alarms_enabled and self.alarm_channels:
+                    self._evaluate_alarms(sample)
                 self._update_extrema(sample.values)
-                self.dataSignal.emit([sample.timestamp, sample.values, sample.minutes])
-            if acquisition.samples:
-                self._display_values(acquisition.samples[-1].values)
+                self.dataSignal.emit([sample.timestamp, sample.values, sample.minutes, self._graph_alarm_codes(sample)])
+            self._refresh_readings_table()
+            self._refresh_alarms()
 
     def _start_acquisition(self):
         """Start a new run, toggle pause or queue a restart while the worker is stopping."""
@@ -285,35 +318,81 @@ class DataTab(QWidget):
                 tr("In the Sensors tab, check Scan for at least one channel before starting an acquisition."),
             )
             return
+        try:
+            for instrument in instruments:
+                for channel in instrument.channels:
+                    channel.alarm_limits()
+        except ValueError as exc:
+            MessageBox.warning(self, tr("Acquisition failed"), str(exc))
+            return
         settings = QSettings("DATAC", "DATAC")
-        file_format = settings.value("acquisition/format", "csv", type=str)
+        for instrument in instruments:
+            instrument.name = instrument_display_name(instrument)
+        export_alarms = self.alarms_enabled and settings.value(EXPORT_ALARMS_KEY, False, type=bool)
+        self.alarm_email_config = AlarmEmailSettings.load(settings)
+        self.alarm_email_delay = settings.value(ALARM_EMAIL_DELAY_KEY, 30, type=int) * 60
+        continuation = RecordingContinuation.from_acquisition(self.acquisition)
+        if continuation and continuation.export_alarms != export_alarms:
+            continuation = None
+        acquisition = acquisition_snapshot(instruments, self.acquisition) if continuation else None
+        if acquisition is None or acquisition.columns is None:
+            continuation = None
+        if continuation:
+            path = self.acquisition.source
+            answer = MessageBox.question(
+                self, tr("Continue acquisition?"),
+                tr("The sensor settings have not changed. Continue recording in {path}?",
+                   path=path) + "\n\n" + tr("Choose No to start a new acquisition file."),
+                MessageBox.StandardButton.Yes | MessageBox.StandardButton.No | MessageBox.StandardButton.Cancel,
+                MessageBox.StandardButton.Cancel,
+            )
+            if answer not in (MessageBox.StandardButton.Yes, MessageBox.StandardButton.No):
+                return
+            if answer != MessageBox.StandardButton.Yes:
+                continuation = None
+        file_format = (path.suffix.casefold()[1:] if continuation
+                       else settings.value("acquisition/format", "csv", type=str))
         if file_format == "xlsx" and find_spec("openpyxl") is None:
             MessageBox.warning(self, tr("Acquisition failed"),
                                 tr("XLSX recording requires openpyxl. Install it or select CSV in Settings."))
             return
-        directory = settings.value("acquisition/directory", "", type=str)
-        folder = Path(os.path.expanduser(directory)) if directory else dialog_directory(
-            settings, "acquisition/directory",
-        )
-        try:
-            template = acquisition_template(settings)
-            path = folder / acquisition_filename(template, file_format, datetime.now())
-            if path.is_dir():
-                raise ValueError(tr("The acquisition filename points to a directory."))
-        except ValueError as exc:
-            MessageBox.warning(self, tr("Acquisition failed"), str(exc))
-            return
-        replace_existing = path.exists() or path.is_symlink()
-        if replace_existing and not confirm_file_replacement(self, path):
-            return
-        for instrument in instruments:
-            instrument.name = instrument_display_name(instrument)
-        self.acquisition = AcquisitionData(instruments, columns=acquisition_columns(instruments))
-        self._initialize_table(instruments)
+        replace_existing = False
+        if not continuation:
+            directory = settings.value("acquisition/directory", "", type=str)
+            folder = Path(os.path.expanduser(directory)) if directory else dialog_directory(
+                settings, "acquisition/directory",
+            )
+            try:
+                template = acquisition_template(settings)
+                path = folder / acquisition_filename(template, file_format, datetime.now())
+                if path.is_dir():
+                    raise ValueError(tr("The acquisition filename points to a directory."))
+            except ValueError as exc:
+                MessageBox.warning(self, tr("Acquisition failed"), str(exc))
+                return
+            # Declining continuation always leaves the previous acquisition file intact.
+            if self.acquisition is not None and self.acquisition.source is not None:
+                previous = self.acquisition.source.resolve()
+                if path.resolve() == previous:
+                    suffix = 2
+                    initial = path
+                    while True:
+                        path = initial.with_name(f"{initial.stem}-{suffix}{initial.suffix}")
+                        if not path.exists() and not path.is_symlink():
+                            break
+                        suffix += 1
+            replace_existing = path.exists() or path.is_symlink()
+            if replace_existing and not confirm_file_replacement(self, path):
+                return
+            acquisition = AcquisitionData(instruments, columns=acquisition_columns(instruments),
+                                          export_alarms=export_alarms)
+            self.acquisition = acquisition
+            self._initialize_table(instruments)
         worker = ScanWorker(
-            self.acquisition, self._seconds(self.start), self._seconds(self.interval),
+            acquisition, self._seconds(self.start), self._seconds(self.interval),
             self._seconds(self.end) or float("inf"), path,
-            settings.value("acquisition/decimal_separator", ".", type=str), replace_existing, self,
+            replace_existing, self,
+            simulate=self.simulate, continuation=continuation, alarms_enabled=self.alarms_enabled,
         )
         worker.readings_ready.connect(self._show_readings)
         worker.recording_completed.connect(self._recording_completed)
@@ -360,6 +439,10 @@ class DataTab(QWidget):
         cancelled = self.worker.cancelled.is_set()
         self.worker.deleteLater()
         self.worker = None
+        settings = QSettings("DATAC", "DATAC")
+        self.set_alarms_enabled(settings.value(ALARMS_ENABLED_KEY, False, type=bool))
+        self.readings_timer.stop()
+        self._refresh_readings_table()
         self._set_timing_controls_enabled(True)
         self._set_play_icon("play")
         bind_text(self.play_button, "Start acquisition", "setToolTip")
@@ -422,19 +505,119 @@ class DataTab(QWidget):
 
     def _recording_completed(self, filename):
         """Record the final source path and the number of published samples."""
-        self.acquisition.source = Path(filename).absolute()
-        self.acquisition.source_rows = len(self.acquisition.samples)
+        xlsx = Path(filename).suffix.casefold() == ".xlsx"
+        continuation = self.worker.continuation
+        time_unit = continuation.seconds_per_unit if continuation else (60 if xlsx else 1)
+        self.acquisition.set_source(filename, seconds_per_unit=time_unit)
 
-    def _show_readings(self, sample):
-        """Add one sample to the acquisition, table and graph."""
+    def _show_readings(self, samples):
+        """Store every sweep while coalescing table refreshes."""
         if self.worker is None:
             return
-        self.acquisition.samples.append(sample)
+        self.acquisition.samples.extend(samples)
         if self.worker.path.suffix.casefold() == ".csv":
             self._recording_completed(str(self.worker.path))
-        self._update_extrema(sample.values)
-        self._display_values(sample.values)
-        self.dataSignal.emit([sample.timestamp, sample.values, sample.minutes])
+        for sample in samples:
+            if self.alarms_enabled and self.alarm_channels:
+                self._evaluate_alarms(sample, notify=True)
+            self._update_extrema(sample.values)
+            self.dataSignal.emit([sample.timestamp, sample.values, sample.minutes, self._graph_alarm_codes(sample)])
+        if self.alarms_enabled and self.alarm_channels:
+            self._refresh_alarms()
+        if self.isVisible() and not self.readings_timer.isActive():
+            self.readings_timer.start()
+
+    def _graph_alarm_codes(self, sample):
+        if not self.alarms_enabled or not self.alarm_channels:
+            return None
+        if sample.alarm_codes is not None:
+            return sample.alarm_codes
+        codes = [0] * len(sample.values)
+        for row, (_, _, minimum, maximum) in self.alarm_channels.items():
+            codes[row] = alarm_code(sample.values[row], minimum, maximum)
+        return codes
+
+    def set_alarms_enabled(self, enabled):
+        if self.worker is not None or self.alarms_enabled == enabled:
+            return
+        self.alarms_enabled = enabled
+        self.table.setColumnHidden(self.ALARM_COLUMN, not enabled)
+        self.active_alarms.clear()
+        self.last_alarm = None
+        if enabled and self.acquisition is not None and self.acquisition.samples:
+            self._evaluate_alarms(self.acquisition.samples[-1])
+        self._refresh_alarms()
+        self.alarm_display_changed.emit()
+
+    def _evaluate_alarms(self, sample, *, notify=False):
+        """Check already-scaled readings and remember new threshold violations."""
+        for row, (instrument, channel, minimum, maximum) in self.alarm_channels.items():
+            value = sample.values[row]
+            if not isfinite(value):
+                continue
+            code = sample.alarm_codes[row] if sample.alarm_codes is not None else alarm_code(value, minimum, maximum)
+            status = (None, "Below minimum", "Above maximum")[code]
+            if status is None:
+                self.active_alarms.pop(row, None)
+            elif self.active_alarms.get(row) != status:
+                self.active_alarms[row] = status
+                self.last_alarm = (row, status, value, sample.timestamp)
+                if notify:
+                    if channel.alarm_beep:
+                        QApplication.beep()
+                    if channel.alarm_email:
+                        self._send_alarm_email(instrument, channel, status, value, sample.timestamp)
+
+    def _send_alarm_email(self, instrument, channel, status, value, timestamp):
+        config = self.alarm_email_config
+        now = monotonic()
+        if not config.recipient or not config.host:
+            self.alarm_email_failed = True
+            return
+        if self.alarm_email_job is not None or now - self.last_alarm_email_at < self.alarm_email_delay:
+            return
+        self.last_alarm_email_at = now
+        reading = display_decimal(f"{value:g}", interface_decimal_separator())
+        body = tr(
+            "{time} · {instrument} / {channel} · {status} ({reading})",
+            time=timestamp.isoformat(sep=" ", timespec="seconds"), instrument=instrument,
+            channel=channel.name or str(channel.spec.number), status=tr(status),
+            reading=f"{reading} {channel.unit}".rstrip(),
+        )
+        self.alarm_email_job = AlarmEmailJob(config, tr("Datac alarm"), body)
+        self.alarm_email_job.result.finished.connect(self._alarm_email_finished)
+        QThreadPool.globalInstance().start(self.alarm_email_job)
+
+    def _alarm_email_finished(self, success):
+        self.alarm_email_job = None
+        self.alarm_email_failed = not success
+        self._refresh_alarms()
+
+    def _refresh_alarms(self):
+        if not self.alarms_enabled:
+            self.alarm_notice.hide()
+            return
+        for row in self.alarm_channels:
+            status = self.active_alarms.get(row)
+            self.table.item(row, self.ALARM_COLUMN).setText(tr(status) if status else "")
+        self.alarm_notice.setVisible(self.last_alarm is not None)
+        if self.last_alarm is not None:
+            row, status, value, timestamp = self.last_alarm
+            instrument, channel, _, _ = self.alarm_channels[row]
+            channel_name = channel.name or str(channel.spec.number)
+            reading = display_decimal(f"{value:g}", interface_decimal_separator())
+            message = tr(
+                "Last alarm at {time} · {instrument} / {channel} · {status} ({reading})",
+                time=timestamp.strftime("%H:%M:%S"), instrument=instrument, channel=channel_name,
+                status=tr(status), reading=f"{reading} {channel.unit}".rstrip(),
+            )
+            if self.alarm_email_failed:
+                message += "\n" + tr("Email could not be sent. Check the SMTP settings.")
+            self.alarm_notice.setText(message)
+
+    def _refresh_readings_table(self):
+        if self.isVisible() and self.acquisition is not None and self.acquisition.samples:
+            self._display_values(self.acquisition.samples[-1].values)
 
     def _update_extrema(self, values):
         """Update each channel's extrema, skipping missing readings."""

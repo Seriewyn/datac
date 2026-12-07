@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 
+import argparse
 import sys
 
 from PySide6.QtCore import QStandardPaths
@@ -13,15 +14,34 @@ from mainwindow import MainWindow
 from ui.appearance import application_icon
 
 
+def instrument_count(value):
+    """Parse a positive number of simulated instruments."""
+    try:
+        count = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("expected a positive integer") from exc
+    if count < 1:
+        raise argparse.ArgumentTypeError("expected a positive integer")
+    return count
+
+
 def main():
     """Create the main window and return the Qt event loop exit code."""
-    app = QApplication(sys.argv)
+    parser = argparse.ArgumentParser(description="Launch DATAC.")
+    parser.add_argument(
+        "--simulate", nargs="?", const=1, default=0, type=instrument_count, metavar="COUNT",
+        help="Simulate COUNT acquisition instruments (one if COUNT is omitted).",
+    )
+    parser.add_argument("--graph-opengl", action="store_true", default=True,
+                        help="Try hardware OpenGL acceleration for the graph (default).")
+    options, qt_args = parser.parse_known_args(sys.argv[1:])
+    app = QApplication([sys.argv[0], *qt_args])
     if sys.platform.startswith("linux"):
         desktop_id = "io.github.seriewyn.datac"
         if QStandardPaths.locate(QStandardPaths.StandardLocation.ApplicationsLocation, f"{desktop_id}.desktop"):
             app.setDesktopFileName(desktop_id)
     app.setWindowIcon(application_icon())
-    window = MainWindow()
+    window = MainWindow(simulate=options.simulate, graph_opengl=options.graph_opengl)
     window.show()
     return app.exec()
 

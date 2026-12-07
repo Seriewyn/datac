@@ -1,5 +1,7 @@
 # Taille de la police de DATAC
 
+<p align="center"><a href="interface-font.en.md">English</a> | Français</p>
+
 Paramètres → Taille de la police règle la taille de l’interface de 12 à 22 pixels logiques. La valeur par défaut est 15 px. La police du tracé, de ses axes, de ses graduations, de son info-bulle et de sa légende reste indépendante du réglage.
 
 - Dans `src/preferences.py`, la clé `interface/font_size` mémorise la valeur choisie. Dans `src/mainwindow.py`, `MainWindow._apply_interface_font` applique cette valeur au démarrage et après validation des paramètres.

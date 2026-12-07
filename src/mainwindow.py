@@ -7,7 +7,7 @@ from PySide6.QtCore import QSettings
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
-    QMainWindow, QStyleFactory,
+    QMainWindow, QSizePolicy, QStyleFactory,
 )
 
 from acquisition.files import (
@@ -20,14 +20,14 @@ from ui.file_dialog import choose_file, confirm_file_replacement, confirm_yes_no
 from localization import bind_text, configure_language, current_language, retranslate_widgets, tr
 from ui.messages import MessageBox
 from ui.settings_dialog import SettingsDialog
-from preferences import dialog_directory, interface_font_size, remember_dialog_directory
+from preferences import ALARMS_ENABLED_KEY, EXPORT_ALARMS_KEY, dialog_directory, interface_font_size, remember_dialog_directory
 from tabs.devicetab import DeviceTab
 from tabs.sensorstab import SensorsTab
 from tabs.datatab import DataTab
 from tabs.graphtab import GraphTab
 
 
-APPLICATION_VERSION = "1.0"
+APPLICATION_VERSION = "1.1"
 LOAD_DIRECTORY = "configuration/last_load_directory"
 SAVE_DIRECTORY = "configuration/last_save_directory"
 LEGACY_DIRECTORY = "configuration/last_directory"
@@ -35,14 +35,14 @@ LEGACY_DIRECTORY = "configuration/last_directory"
 
 class MainWindow(QMainWindow):
     """Coordinate the four DATAC tabs, settings, file operations and shutdown."""
-    def __init__(self):
+    def __init__(self, *, simulate=0, graph_opengl=True):
         """Create the application layout and connect device, sensor and acquisition signals."""
         super().__init__()
         self.settings = QSettings("DATAC", "DATAC")
         configure_language(QApplication.instance(), self.settings.value("interface/language", "en", type=str))
         apply_theme(QApplication.instance(), self.settings.value("interface/theme", "auto", type=str))
         self._apply_interface_font()
-        self.setWindowTitle("Datac")
+        self.setWindowTitle("Datac — Simulation" if simulate else "Datac")
         self.close_after_acquisition = False
         self.pending_configuration = None
         self.pending_acquisition = None
@@ -50,30 +50,28 @@ class MainWindow(QMainWindow):
         self.close_after_verification = False
 
         self.tabs = DetachableTabs()
+        self.tabs.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.setCentralWidget(self.tabs)
 
-        self.device_tab = DeviceTab(self)
+        self.device_tab = DeviceTab(self, simulate=simulate)
         self.sensors_tab = SensorsTab(self)
         self.device_tab.selection_changed.connect(self.sensors_tab.set_devices)
         self.device_tab.detection_started.connect(self.on_detection_started)
         self.device_tab.configuration_check_requested.connect(self.recheck_configuration)
         self.device_tab.configuration_checked.connect(self.finish_configuration_check)
         self.device_tab.serial_check_requested.connect(self.check_serial_settings)
-        self.data_tab = DataTab(self.configured_instruments, self)
+        self.data_tab = DataTab(self.configured_instruments, self, simulate=simulate)
         self.data_tab.is_port_present = self.device_tab.is_port_present
         self.data_tab.presence_checked.connect(self.device_tab.set_presence)
         self.data_tab.detected_serial_settings_accepted.connect(self.device_tab.apply_detected_serial_settings)
-        self.graph_tab = GraphTab(self.data_tab)
+        self._apply_alarm_preferences()
+        self.graph_tab = GraphTab(self.data_tab, use_opengl=graph_opengl)
         self.data_tab.acquisition_active.connect(self.on_acquisition_active)
 
         self.tabs.add_page(self.device_tab, "Device Setup")
         self.tabs.add_page(self.sensors_tab, "Sensors")
         self.tabs.add_page(self.data_tab, "Scan and Data")
         self.tabs.add_page(self.graph_tab, "Graph")
-        self.setMinimumHeight(600)
-        self._update_minimum_width()
-        self.resize(self.minimumWidth(), min(850, self.screen().availableGeometry().height() - 64))
-
         menu_bar = self.menuBar()
         if sys.platform == "win32":
             # Use Qt's text rendering for the menu labels, as for the table headers.
@@ -89,6 +87,7 @@ class MainWindow(QMainWindow):
         self.load_action.setShortcut(QKeySequence.StandardKey.Open)
         bind_text(menu_bar.addAction("", self.show_settings), "Settings")
         bind_text(menu_bar.addAction("", self.show_about), "About")
+        self._resize_to_default()
 
     def show_settings(self) -> None:
         """Apply accepted preferences and refresh the interface."""
@@ -105,7 +104,14 @@ class MainWindow(QMainWindow):
                 self._retranslate()
             self.sensors_tab.update_decimal_format()
             self.data_tab.update_decimal_format()
+            self._apply_alarm_preferences()
             self.graph_tab.update_graph_language()
+
+    def _apply_alarm_preferences(self):
+        enabled = self.settings.value(ALARMS_ENABLED_KEY, False, type=bool)
+        email_available = bool(self.settings.value("alarms/email", "", type=str).strip())
+        self.sensors_tab.set_alarms_enabled(enabled, email_available)
+        self.data_tab.set_alarms_enabled(enabled)
 
     def _apply_interface_font(self) -> bool:
         """Apply the saved font size before building or refreshing widgets."""
@@ -118,10 +124,11 @@ class MainWindow(QMainWindow):
         self.setFont(font)
         return True
 
-    def _update_minimum_width(self):
-        """Allow the sensor table to scroll if it is wider than the screen."""
+    def _resize_to_default(self):
+        """Use the sensor table's width as an opening size within the available screen."""
+        screen = self.screen().availableGeometry().size()
         width = max(800, self.sensors_tab.minimum_table_width() + 12)
-        self.setMinimumWidth(min(width, self.screen().availableGeometry().width()))
+        self.resize(min(width, screen.width()), min(850, max(1, screen.height() - 64)))
 
     def _retranslate(self):
         """Refresh menu actions, tab labels and translated content in place."""
@@ -131,7 +138,6 @@ class MainWindow(QMainWindow):
         self.sensors_tab.retranslate()
         self.data_tab.retranslate()
         self.graph_tab.retranslate()
-        self._update_minimum_width()
 
     def show_about(self) -> None:
         """Display the application version and contributors."""
@@ -239,20 +245,23 @@ class MainWindow(QMainWindow):
         # Read the controls after the dialog so any active sensor editor has committed its value.
         recorded = self.data_tab.acquisition
         acquisition = acquisition_snapshot(self.configured_instruments(), recorded)
+        acquisition.export_alarms = (self.settings.value(ALARMS_ENABLED_KEY, False, type=bool)
+                                     and self.settings.value(EXPORT_ALARMS_KEY, False, type=bool))
         try:
-            decimal = self.settings.value("acquisition/decimal_separator", ".", type=str)
-            write_acquisition_copy(path, acquisition, decimal, replace_existing)
+            write_acquisition_copy(path, acquisition, replace_existing)
         except (OSError, ValueError, csv.Error) as exc:
             MessageBox.critical(self, tr("Save failed"), str(exc))
             return False
 
         if recorded is not None:
-            if acquisition.columns is not None:
-                recorded.source = path
-                recorded.source_rows = len(acquisition.samples)
+            if acquisition.columns is not None and worker is None:
+                recorded.export_alarms = acquisition.export_alarms
+                xlsx = path.suffix.casefold() == ".xlsx"
+                recorded.set_source(path, seconds_per_unit=60 if xlsx else 1)
             elif recorded.source is not None and recorded.source.resolve() == path.resolve():
                 recorded.source = None
                 recorded.source_rows = 0
+                recorded.source_stamp = None
         remember_dialog_directory(self.settings, SAVE_DIRECTORY, path)
         if acquisition.columns is None:
             message = tr("Configuration saved to:\n{filename}", filename=path)
@@ -358,6 +367,16 @@ class MainWindow(QMainWindow):
                     instrument.port = port
                     reserved.add(port)
 
+        has_alarms = any(
+            channel.alarm_minimum or channel.alarm_maximum or channel.alarm_beep
+            or channel.alarm_email or channel.alarm_stop
+            for instrument in instruments for channel in instrument.channels
+        )
+        if has_alarms or (acquisition is not None and acquisition.export_alarms):
+            self.settings.setValue(ALARMS_ENABLED_KEY, True)
+            if acquisition is not None and acquisition.columns is not None:
+                self.settings.setValue(EXPORT_ALARMS_KEY, acquisition.export_alarms)
+            self._apply_alarm_preferences()
         devices = self.device_tab.prepare_configuration(instruments, has_channels, detected)
         self.device_tab.apply_configuration(devices, detected)
         for instrument in instruments:

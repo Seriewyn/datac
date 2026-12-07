@@ -35,6 +35,7 @@ from acquisition.configuration import InstrumentSettings
 from instruments.device_manager import DeviceManager
 from instruments.drivers import ChannelSpec, IDN, VisaDevice, device_class_for_model
 from instruments.serial_probe import SerialGuess
+from instruments.simulator import SimulatedScanner
 from tabs.table_style import soften_table_selection
 
 from localization import bind_choices, bind_text, tr
@@ -133,11 +134,12 @@ class DetectWorker(QObject):
     finished = Signal()
     error = Signal(str)
 
-    def __init__(self, instruments=(), *, serial_check=False):
+    def __init__(self, instruments=(), *, serial_check=False, simulate=0):
         """Store the instruments and the type of verification requested."""
         super().__init__()
         self.instruments = instruments
         self.serial_check = serial_check
+        self.simulate = simulate
 
     @staticmethod
     def _load_serial_settings(cache: QSettings, resources: tuple[str, ...]) -> dict[str, SerialGuess]:
@@ -158,19 +160,6 @@ class DetectWorker(QObject):
         try:
             cache = QSettings("DATAC", "DATAC")
             cache.beginGroup("serial_detection")
-            dm = DeviceManager()
-            configured_ports = tuple(instrument.port for instrument in self.instruments)
-            listed_ports = dm.list_resources()
-            resources = configured_ports if self.serial_check else tuple(dict.fromkeys(
-                (*listed_ports, *configured_ports)
-            ))
-            preferred = self._load_serial_settings(cache, resources)
-            for instrument in self.instruments:
-                if instrument.port.upper().startswith("ASRL"):
-                    driver = device_class_for_model(instrument.model)
-                    preferred[instrument.port] = driver.serial_settings_from_config(
-                        instrument.serial, preferred.get(instrument.port),
-                    )
 
             def publish(dev: VisaDevice) -> None:
                 """Convert a discovered VISA device to data that the UI can safely use."""
@@ -218,6 +207,28 @@ class DetectWorker(QObject):
                         serial_settings=settings,
                     )
                 )
+
+            if self.simulate:
+                configured_ports = {instrument.port for instrument in self.instruments}
+                for device in SimulatedScanner.connected(self.simulate):
+                    if not self.serial_check or device.resource_name in configured_ports:
+                        publish(device)
+                self.finished.emit()
+                return
+
+            dm = DeviceManager()
+            configured_ports = tuple(instrument.port for instrument in self.instruments)
+            listed_ports = dm.list_resources()
+            resources = configured_ports if self.serial_check else tuple(dict.fromkeys(
+                (*listed_ports, *configured_ports)
+            ))
+            preferred = self._load_serial_settings(cache, resources)
+            for instrument in self.instruments:
+                if instrument.port.upper().startswith("ASRL"):
+                    driver = device_class_for_model(instrument.model)
+                    preferred[instrument.port] = driver.serial_settings_from_config(
+                        instrument.serial, preferred.get(instrument.port),
+                    )
 
             dm.discover(
                 resources=resources,
@@ -425,10 +436,11 @@ class DeviceTab(QWidget):
     configuration_checked = Signal(list, str)
     serial_check_requested = Signal(str)
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, *, simulate=0) -> None:
         """Build the device list, detection controls and selected instrument panel."""
         super().__init__(parent)
 
+        self.simulate = simulate
         self._detected: List[DetectedDevice] = []
         self._selected: Dict[str, DetectedDevice] = {}
         self._configs: Dict[str, Dict[str, Any]] = {}       # always current in-memory config
@@ -815,7 +827,7 @@ class DeviceTab(QWidget):
     def _start_detection(self, instruments=(), *, serial_check=False):
         """Create the detection thread and connect the appropriate result handlers."""
         self._thread = QThread(self)
-        self._worker = DetectWorker(instruments, serial_check=serial_check)
+        self._worker = DetectWorker(instruments, serial_check=serial_check, simulate=self.simulate)
         self._worker.moveToThread(self._thread)
 
         self._thread.started.connect(self._worker.run)

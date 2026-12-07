@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 from pprint import pformat
 
-from acquisition.configuration import DATA_HEADERS, save_text_atomically
+from acquisition.configuration import ALARM_STATUS_MARKER, DATA_SECONDS_PER_UNIT, save_text_atomically
 
 
 def write_graph_script(path, acquisition, options):
@@ -15,7 +15,8 @@ def write_graph_script(path, acquisition, options):
         # Windows paths on different drives cannot be made relative.
         data_file = str(acquisition.source)
     settings = {
-        "DATA_HEADERS": DATA_HEADERS,
+        "ALARM_STATUS_MARKER": ALARM_STATUS_MARKER,
+        "DATA_SECONDS_PER_UNIT": DATA_SECONDS_PER_UNIT,
         "ORIGINAL_CHANNELS": tuple(acquisition.columns),
         "ROW_COUNT": len(acquisition.samples),
         **options,

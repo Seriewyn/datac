@@ -5,6 +5,9 @@ from PySide6.QtCore import QLocale, QSettings, QStandardPaths
 from localization import current_language
 
 
+ALARMS_ENABLED_KEY = "acquisition/alarms_enabled"
+EXPORT_ALARMS_KEY = "alarms/export_status"
+ALARM_EMAIL_DELAY_KEY = "alarms/email_delay_minutes"
 FONT_SIZE_KEY = "interface/font_size"
 MIN_FONT_SIZE = 12
 MAX_FONT_SIZE = 22

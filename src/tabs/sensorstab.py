@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QStyle,
     QStyleOption,
+    QStyleOptionButton,
     QStyleOptionHeader,
     QStyleOptionViewItem,
     QStyledItemDelegate,
@@ -28,22 +29,28 @@ from PySide6.QtWidgets import (
 )
 
 from acquisition.configuration import ChannelSettings, measurement_ranges
+from acquisition.scaling import parse_scaling
 from instruments.drivers import ChannelSpec, device_class_for_model
 from preferences import decimal_locale, display_decimal, interface_decimal_separator
 from tabs.devicetab import DetectedDevice
+from tabs.math_text import draw_formula_path, formula_path
+from tabs.scaling_preview import scaling_mathtext
 from tabs.table_style import is_edit_enter, style_table
 
 from localization import bind_text, tr
 from ui.messages import MessageBox
+from ui.scaling_dialog import ScalingDialog
 
 
-COLUMN_LABELS = ("Number", "Name", "Scan", "Function", "Range", "Unit", "Scale", "a", "b", "c")
+COLUMN_LABELS = ("Number", "Name", "Scan", "Function", "Range", "Unit", "Scale", "a", "b", "c", "Custom formula", "Minimum", "Maximum", "Beep", "Email", "Stop")
 
 
 COLUMN_SIZES = (
     ("Number", 20, 1), ("Channel name", 22, 2), ("Scan", 18, 1),
     ("Resistance (4-wire)", 48, 1), ("Read and reset", 22, 1), ("Unit text", 24, 1),
     ("Scale", 18, 1), ("00000", 22, 1), ("00000", 22, 1), ("00000", 22, 1),
+    ("a + b*x + c*x**2", 28, 1), ("00000", 22, 1), ("00000", 22, 1),
+    ("Beep", 18, 1), ("Email", 18, 1), ("Stop", 18, 1),
 )
 
 
@@ -54,9 +61,18 @@ def column_widths(metrics):
             for (label, padding, multiplier), header in zip(COLUMN_SIZES, COLUMN_LABELS)]
 
 
-BOOLEAN_COLUMNS = (2, 6)
+ALARM_ACTION_COLUMNS = (13, 14, 15)
+ALARM_EMAIL_COLUMN = 14
+BOOLEAN_COLUMNS = (2, 6, *ALARM_ACTION_COLUMNS)
 FUNCTION_COLUMN = 3
 RANGE_COLUMN = 4
+COEFFICIENT_COLUMNS = range(7, 10)
+FORMULA_COLUMN = 10
+ALARM_COLUMNS = (11, 12)
+NUMERIC_COLUMNS = (*COEFFICIENT_COLUMNS, *ALARM_COLUMNS)
+FORMULA_FONT = "stix"
+MIN_FORMULA_SCALE = 0.85
+MAX_STACKED_FORMULA_DEPTH = 2
 
 
 def is_modified_tab(event):
@@ -87,10 +103,16 @@ class ChannelComboBox(QComboBox):
         return super().eventFilter(watched, event)
 
 
-class CoefficientValidator(QDoubleValidator):
+class ChannelNumberValidator(QDoubleValidator):
     """Accept a keypad decimal point with the locale used by the coefficient editor."""
+    def __init__(self, parent, *, allow_empty):
+        super().__init__(parent)
+        self.allow_empty = allow_empty
+
     def validate(self, text, position):
-        """Normalize the decimal separator before validating the coefficient text."""
+        """Normalize the decimal separator before validating the numeric text."""
+        if self.allow_empty and not text:
+            return self.State.Acceptable, text, position
         return super().validate(display_decimal(text, self.locale().decimalPoint()), position)
 
 
@@ -104,6 +126,10 @@ class ChannelDelegate(QStyledItemDelegate):
         )
         rect.moveCenter(option.rect.center())
         return rect
+
+    @staticmethod
+    def formula_button_rect(rect):
+        return rect.adjusted(4, 2, -4, -2)
 
     def paint(self, painter, option, index):
         """Draw grouped headers and specialized cells while preserving table selection colors."""
@@ -135,7 +161,41 @@ class ChannelDelegate(QStyledItemDelegate):
             style.drawControl(QStyle.ControlElement.CE_HeaderLabel, header, painter, widget.horizontalHeader())
             painter.restore()
             return
-        if index.row() >= 2 and index.column() in BOOLEAN_COLUMNS:
+        if index.column() == FORMULA_COLUMN:
+            cell = QStyleOptionViewItem(option)
+            self.initStyleOption(cell, index)
+            mathtext = (
+                scaling_mathtext(cell.text, max_stacked_depth=MAX_STACKED_FORMULA_DEPTH)
+                if cell.text else None
+            )
+            path = formula_path(mathtext, FORMULA_FONT) if mathtext else None
+            label = cell.text.replace(" ** ", "^").replace(" * ", " × ") or tr("Undefined")
+            cell.text = ""
+            style.drawControl(QStyle.ControlElement.CE_ItemViewItem, cell, painter, widget)
+            button = QStyleOptionButton()
+            button.rect = self.formula_button_rect(cell.rect)
+            button.palette = cell.palette
+            button.state = cell.state & (QStyle.StateFlag.State_Enabled | QStyle.StateFlag.State_Active)
+            content_rect = button.rect.adjusted(6, 2, -6, -2)
+            if path is not None:
+                reference = formula_path("$x$", FORMULA_FONT)
+                scale = cell.fontMetrics.xHeight() / reference.boundingRect().height()
+                if path.boundingRect().height() * scale * MIN_FORMULA_SCALE > content_rect.height():
+                    path = None
+            if path is None:
+                # Inline operators keep nested fractions and powers at the text size.
+                button.text = cell.fontMetrics.elidedText(
+                    label, Qt.TextElideMode.ElideRight, max(0, content_rect.width()),
+                )
+            style.drawControl(QStyle.ControlElement.CE_PushButton, button, painter, widget)
+            if path is not None:
+                group = (cell.palette.currentColorGroup()
+                         if button.state & QStyle.StateFlag.State_Enabled else QPalette.ColorGroup.Disabled)
+                draw_formula_path(painter, path, content_rect,
+                                  cell.palette.color(group, QPalette.ColorRole.ButtonText), scale,
+                                  elide=True)
+            return
+        if index.column() in BOOLEAN_COLUMNS:
             cell = QStyleOptionViewItem(option)
             self.initStyleOption(cell, index)
             indicator = QStyleOption(cell)
@@ -157,7 +217,7 @@ class ChannelDelegate(QStyledItemDelegate):
             arrow = QStyleOption(option)
             arrow.rect = QRect(option.rect.right() - 15, option.rect.center().y() - 5, 10, 10)
             style.drawPrimitive(QStyle.PrimitiveElement.PE_IndicatorArrowDown, arrow, painter, widget)
-        elif index.column() >= 7:
+        elif index.column() in NUMERIC_COLUMNS:
             cell = QStyleOptionViewItem(option)
             self.initStyleOption(cell, index)
             cell.text = display_decimal(cell.text, widget.decimal_separator)
@@ -211,8 +271,8 @@ class ChannelDelegate(QStyledItemDelegate):
             QTimer.singleShot(0, editor, editor.showPopup)
             return editor
         editor = super().createEditor(parent, option, index)
-        if index.column() >= 7:
-            validator = CoefficientValidator(editor)
+        if index.column() in NUMERIC_COLUMNS:
+            validator = ChannelNumberValidator(editor, allow_empty=index.column() in ALARM_COLUMNS)
             validator.setLocale(decimal_locale(table.decimal_separator))
             editor.setValidator(validator)
         return editor
@@ -221,7 +281,7 @@ class ChannelDelegate(QStyledItemDelegate):
         """Initialize the editor from the canonical value stored in the table."""
         if isinstance(editor, QComboBox):
             editor.setCurrentIndex(editor.findData(index.data()))
-        elif index.column() >= 7:
+        elif index.column() in NUMERIC_COLUMNS:
             editor.setText(display_decimal(index.data() or "", self.parent().decimal_separator))
             editor.selectAll()
         else:
@@ -231,7 +291,7 @@ class ChannelDelegate(QStyledItemDelegate):
         """Commit the selected choice or coefficient in its canonical form."""
         if isinstance(editor, QComboBox):
             self.parent().set_value(index.row(), index.column(), editor.currentData())
-        elif index.column() >= 7:
+        elif index.column() in NUMERIC_COLUMNS:
             self.parent().set_value(index.row(), index.column(), editor.text().replace(",", "."))
         else:
             super().setModelData(editor, model, index)
@@ -245,6 +305,7 @@ class ChannelTable(QTableWidget):
         self.channels = channels
         self.decimal_separator = interface_decimal_separator()
         self.acquisition_active = False
+        self.alarm_email_available = False
         style_table(self)
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.setItemDelegate(ChannelDelegate(self))
@@ -260,6 +321,19 @@ class ChannelTable(QTableWidget):
             and QApplication.keyboardModifiers() == Qt.KeyboardModifier.NoModifier
         ):
             self.begin_cell_edit(index)
+
+    def open_formula(self, index):
+        """Edit the selected formula and switch on scaling when it is saved."""
+        if (self.acquisition_active or index.row() < 2 or index.column() != FORMULA_COLUMN
+                or not index.flags() & Qt.ItemFlag.ItemIsEnabled):
+            return
+        row = index.row()
+        dialog = ScalingDialog(self.value(row, FORMULA_COLUMN), self)
+        if dialog.exec():
+            self.set_value(row, FORMULA_COLUMN, dialog.source)
+            if dialog.source:
+                self.set_value(row, 6, "1")
+        dialog.deleteLater()
 
     def begin_cell_edit(self, index):
         """Start editing an enabled cell when no editor is already open."""
@@ -288,13 +362,23 @@ class ChannelTable(QTableWidget):
         with QSignalBlocker(self):
             for row, spec in enumerate(self.channels, start=2):
                 is_reserved = spec.number in reserved
+                has_formula = bool(self.value(row, FORMULA_COLUMN))
                 if is_reserved:
                     self.set_value(row, 2, "0")
                 enabled = Qt.ItemFlag.ItemIsEnabled
                 for column in range(self.columnCount()):
                     item = self.item(row, column)
                     flags = item.flags()
-                    item.setFlags(flags & ~enabled if is_reserved or self.acquisition_active else flags | enabled)
+                    locked = is_reserved or self.acquisition_active or (
+                        column == ALARM_EMAIL_COLUMN and not self.alarm_email_available
+                    ) or (
+                        has_formula and column in COEFFICIENT_COLUMNS
+                    )
+                    item.setFlags(flags & ~enabled if locked else flags | enabled)
+                    if column == ALARM_EMAIL_COLUMN:
+                        item.setToolTip("" if self.alarm_email_available else tr(
+                            "Set an email address in Settings to use email alarms.",
+                        ))
 
     def _warn_acquisition_active(self):
         """Tell the user how to stop acquisition before editing sensors."""
@@ -304,8 +388,14 @@ class ChannelTable(QTableWidget):
         )
 
     def mousePressEvent(self, event):
-        """Handle single-click dropdown editing and intercept edit attempts during acquisition."""
+        """Handle dropdown clicks, unavailable email actions and acquisition locks."""
         index = self.indexAt(event.position().toPoint())
+        if (index.row() >= 2 and index.column() == ALARM_EMAIL_COLUMN
+                and not self.alarm_email_available and not self.acquisition_active
+                and event.button() == Qt.MouseButton.LeftButton):
+            MessageBox.information(self, tr("Alarm"), tr("Set an email address in Settings to use email alarms."))
+            event.accept()
+            return
         if index.isValid() and index.row() < 2:
             event.accept()
             return
@@ -314,6 +404,17 @@ class ChannelTable(QTableWidget):
             self._warn_acquisition_active()
             return
         super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        position = event.position().toPoint()
+        index = self.indexAt(position)
+        super().mouseReleaseEvent(event)
+        if (event.button() == Qt.MouseButton.LeftButton
+                and event.modifiers() == Qt.KeyboardModifier.NoModifier
+                and index.column() == FORMULA_COLUMN
+                and index == self.currentIndex()
+                and self.itemDelegate().formula_button_rect(self.visualRect(index)).contains(position)):
+            self.open_formula(index)
 
     def mouseDoubleClickEvent(self, event):
         """Reject double-click editing while acquisition is active."""
@@ -336,19 +437,24 @@ class ChannelTable(QTableWidget):
             return self.channels[row - 2].functions or ("",)
         return measurement_ranges(self.value(row, FUNCTION_COLUMN), self.channels[row - 2])
 
-    def default_value(self, row, column):
+    def default_value(self, row, column, *, function=None):
         """Return the reset value for a channel field."""
         if column == FUNCTION_COLUMN:
             return self.choices(row, column)[0]
         if column == RANGE_COLUMN:
-            return self.choices(row, column)[0]
-        if column in BOOLEAN_COLUMNS or column >= 7:
+            if function is None:
+                function = self.value(row, FUNCTION_COLUMN)
+            ranges = measurement_ranges(function, self.channels[row - 2])
+            return "Type T" if function == "Thermocouple" and "Type T" in ranges else ranges[0]
+        if column in BOOLEAN_COLUMNS or column in COEFFICIENT_COLUMNS:
             return "0"
         return ""
 
     def value(self, row, column):
         """Return the stored text or the checkbox state encoded as zero or one."""
         item = self.item(row, column)
+        if column == FORMULA_COLUMN:
+            return item.data(Qt.ItemDataRole.UserRole) or ""
         if column in BOOLEAN_COLUMNS:
             return "1" if item.checkState() == Qt.CheckState.Checked else "0"
         return item.text()
@@ -356,7 +462,14 @@ class ChannelTable(QTableWidget):
     def set_value(self, row, column, value):
         """Update one field and reset the range when its function changes."""
         item = self.item(row, column)
-        if column in BOOLEAN_COLUMNS:
+        if column == FORMULA_COLUMN:
+            expression = parse_scaling(value)[0] if value else ""
+            item.setData(Qt.ItemDataRole.UserRole, value)
+            item.setText(expression)
+            item.setToolTip(expression)
+            if not self.signalsBlocked():
+                self.refresh_channel_availability()
+        elif column in BOOLEAN_COLUMNS:
             item.setCheckState(Qt.CheckState.Checked if value == "1" else Qt.CheckState.Unchecked)
         elif item.text() != value:
             item.setText(value)
@@ -384,6 +497,8 @@ class ChannelTable(QTableWidget):
                 if checkboxes:
                     for item in checkboxes:
                         item.setCheckState(Qt.CheckState.Checked)
+                elif self.currentColumn() == FORMULA_COLUMN:
+                    self.open_formula(self.currentIndex())
                 else:
                     self.begin_cell_edit(self.currentIndex())
             event.accept()
@@ -420,7 +535,7 @@ class ChannelTable(QTableWidget):
             values = []
             for column in range(first_column, last_column + 1):
                 value = self.value(row, column) if (row, column) in selected else ""
-                if column >= 7:
+                if column in NUMERIC_COLUMNS:
                     value = display_decimal(value, self.decimal_separator)
                 values.append(value)
             writer.writerow(values)
@@ -431,16 +546,17 @@ class ChannelTable(QTableWidget):
         source = StringIO(QApplication.clipboard().text(), newline="")
         rows = csv.reader(source, delimiter=self.csv_separator(), strict=True)
         updates = []
+        visible_columns = self.columnCount() - sum(self.isColumnHidden(column) for column in (*ALARM_COLUMNS, *ALARM_ACTION_COLUMNS))
         locale = decimal_locale(".")
         for row, values in enumerate(rows, start=first_row):
-            if row >= self.rowCount() or first_column + len(values) > self.columnCount():
+            if row >= self.rowCount() or first_column + len(values) > visible_columns:
                 raise ValueError(tr("The CSV selection does not fit in the table."))
             function = self.value(row, FUNCTION_COLUMN)
             for column, value in enumerate(values or [""], start=first_column):
                 if column == 0 or not self.item(row, column).flags() & Qt.ItemFlag.ItemIsEnabled:
                     continue
                 if not value:
-                    value = self.default_value(row, column)
+                    value = self.default_value(row, column, function=function)
                 choices = None
                 if column == FUNCTION_COLUMN:
                     choices = self.choices(row, column)
@@ -458,11 +574,15 @@ class ChannelTable(QTableWidget):
                     )
                 if column == FUNCTION_COLUMN:
                     function = value
-                if column >= 7:
+                if column in NUMERIC_COLUMNS and value:
                     value = value.replace(",", ".")
                     number, valid = locale.toDouble(value)
                     if not valid or not math.isfinite(number):
-                        raise ValueError(tr('Invalid numeric coefficient "{value}".', value=value))
+                        message = ('Invalid alarm threshold "{value}".' if column in ALARM_COLUMNS
+                                   else 'Invalid numeric coefficient "{value}".')
+                        raise ValueError(tr(message, value=value))
+                if column == FORMULA_COLUMN and value:
+                    parse_scaling(value)
                 updates.append((row, column, value))
         for row, column, value in updates:
             if self.item(row, column).flags() & Qt.ItemFlag.ItemIsEnabled:
@@ -574,7 +694,17 @@ class InstrumentChannels(QWidget):
             Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow
         )
 
-    HEADER_GROUPS = ((0, 3, "Channel"), (3, 3, "Measurement"), (6, 4, "Scaling (ax²+bx+c)"))
+    HEADER_GROUPS = (
+        (0, 3, "Channel"), (3, 3, "Measurement"), (6, 5, "Scaling (a+bx+cx²)"), (11, 5, "Alarm"),
+    )
+
+    def set_alarms_enabled(self, enabled, email_available):
+        self.table.alarm_email_available = email_available
+        self.table.refresh_channel_availability()
+        for column in (*ALARM_COLUMNS, *ALARM_ACTION_COLUMNS):
+            self.table.setColumnHidden(column, not enabled)
+        if self.table.channels:
+            self._resize_table_columns()
 
     def retranslate(self):
         """Refresh the existing grouped headers and column widths."""
@@ -604,12 +734,14 @@ class InstrumentChannels(QWidget):
         header = table.horizontalHeader()
         widths = [max(width, header.minimumSectionSize()) for width in column_widths(table.fontMetrics())]
         frame = 2 * table.frameWidth()
-        extra = min(240, max(0, self.contentsRect().width() - sum(widths) - frame) // 3)
+        visible_width = sum(width for column, width in enumerate(widths) if not table.isColumnHidden(column))
+        extra = min(240, max(0, self.contentsRect().width() - visible_width - frame) // 3)
         widths[1] += extra // 2
         widths[FUNCTION_COLUMN] += extra - extra // 2
         for column, width in enumerate(widths):
             header.resizeSection(column, width)
-        table.setFixedWidth(sum(widths) + frame)
+        table.setFixedWidth(sum(width for column, width in enumerate(widths)
+                                if not table.isColumnHidden(column)) + frame)
 
     def _configure_table(self, channels: tuple[ChannelSpec, ...]) -> None:
         """Build the grouped header rows and insert the hardware channels."""
@@ -655,6 +787,8 @@ class InstrumentChannels(QWidget):
                 item = self._set_label(row, column, "")
                 item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                 item.setCheckState(Qt.CheckState.Unchecked)
+            elif column == FORMULA_COLUMN:
+                self._set_label(row, column, "")
             else:
                 item = self._set_label(row, column, self.table.default_value(row, column))
                 item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
@@ -663,11 +797,11 @@ class InstrumentChannels(QWidget):
         """Read the editable channel configuration from the sensor rows."""
         settings = []
         for row, spec in enumerate(self.table.channels, start=2):
-            name, scan, function, measure_range, unit, scale, a, b, c = (
+            name, scan, function, measure_range, unit, scale, a, b, c, formula, minimum, maximum, beep, email, stop = (
                 self.table.value(row, column) for column in range(1, len(COLUMN_LABELS))
             )
             settings.append(ChannelSettings(
-                spec, name, scan == "1", function, measure_range, unit, scale == "1", (a, b, c),
+                spec, name, scan == "1", function, measure_range, unit, scale == "1", (a, b, c), formula, minimum, maximum, beep == "1", email == "1", stop == "1",
             ))
         return settings
 
@@ -687,8 +821,14 @@ class InstrumentChannels(QWidget):
                         self.table.set_value(row, RANGE_COLUMN, ch.measurement_range)
                 self.table.set_value(row, 5, ch.unit)
                 self.table.set_value(row, 6, str(int(ch.scale)))
-                for column, value in enumerate(ch.coefficients, start=7):
+                for column, value in zip(COEFFICIENT_COLUMNS, ch.coefficients):
                     self.table.set_value(row, column, value)
+                self.table.set_value(row, FORMULA_COLUMN, ch.custom_formula)
+                for column, limit in zip(ALARM_COLUMNS, (ch.alarm_minimum, ch.alarm_maximum)):
+                    self.table.set_value(row, column, limit)
+                actions = (ch.alarm_beep, ch.alarm_email, ch.alarm_stop)
+                for column, action in zip(ALARM_ACTION_COLUMNS, actions):
+                    self.table.set_value(row, column, str(int(action)))
         self.table.refresh_channel_availability()
 
 
@@ -709,6 +849,14 @@ class SensorsTab(QWidget):
         self.sections.addWidget(self.empty, alignment=Qt.AlignmentFlag.AlignHCenter)
         self.sections.addStretch()
         self.instrument_sections: dict[str, InstrumentChannels] = {}
+        self.alarms_enabled = False
+        self.alarm_email_available = False
+
+    def set_alarms_enabled(self, enabled, email_available=False):
+        self.alarms_enabled = enabled
+        self.alarm_email_available = email_available
+        for section in self.instrument_sections.values():
+            section.set_alarms_enabled(enabled, email_available)
 
     def retranslate(self):
         """Refresh table labels in all existing instrument sections."""
@@ -732,7 +880,8 @@ class SensorsTab(QWidget):
         table = QTableWidget(0, len(COLUMN_LABELS), self)
         header = table.horizontalHeader()
         columns_width = sum(max(width, header.minimumSectionSize())
-                            for width in column_widths(table.fontMetrics()))
+                            for column, width in enumerate(column_widths(table.fontMetrics()))
+                            if self.alarms_enabled or column not in (*ALARM_COLUMNS, *ALARM_ACTION_COLUMNS))
         scroll_bar = self.scroll.style().pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent)
         outer = self.layout().contentsMargins()
         inner = self.sections.contentsMargins()
@@ -764,6 +913,7 @@ class SensorsTab(QWidget):
                 default_name = f"{prefix}. {number}"
                 names.add(default_name)
                 section = InstrumentChannels(device, default_name)
+                section.set_alarms_enabled(self.alarms_enabled, self.alarm_email_available)
                 self.instrument_sections[device.resource_name] = section
                 self.sections.insertWidget(self.sections.count() - 1, section)
         self.empty.setVisible(not devices)

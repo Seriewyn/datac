@@ -10,18 +10,30 @@ from PySide6.QtCore import QIODevice, QSaveFile
 
 from instruments.drivers import Agilent34970A, ChannelSpec, VisaDevice, device_class_for_model
 
+from acquisition.scaling import parse_scaling
 from localization import tr
 
 LEGACY_DEVICE_HEADER = ("Device", "Port", "Baudrate", "Data Bits", "Parity", "Stop bits")
 DEVICE_HEADER = (*LEGACY_DEVICE_HEADER, "Flow control")
 SERIAL_FIELDS = ("baudrate", "data_bits", "parity", "stop_bits", "flow_control")
-CHANNEL_HEADER = (
+POLYNOMIAL_CHANNEL_HEADER = (
     "Port", "Channel", "Module", "Name", "Scan",
     "Function", "Range", "Unit", "Scale", "a", "b", "c",
 )
-LEGACY_CHANNEL_HEADER = (*CHANNEL_HEADER[:3], "Functions", *CHANNEL_HEADER[3:])
-DATA_COLUMNS = ("Date", "Time (min)")
-DATA_HEADERS = (DATA_COLUMNS, ("Absolute time", "Relative time (min)"))
+CHANNEL_HEADER = (*POLYNOMIAL_CHANNEL_HEADER, "Custom formula")
+ALARM_COLUMNS = ("Alarm minimum", "Alarm maximum")
+ALARM_ACTION_COLUMNS = ("Alarm beep", "Alarm email", "Alarm stop")
+ALARM_STATUS_HEADER = "Alarm"
+ALARM_STATUS_MARKER = ("DATAC alarm status columns",)
+LEGACY_CHANNEL_HEADER = (*POLYNOMIAL_CHANNEL_HEADER[:3], "Functions", *POLYNOMIAL_CHANNEL_HEADER[3:])
+CSV_DATA_COLUMNS = ("Date", "Time (s)")
+XLSX_DATA_COLUMNS = ("Date", "Time (min)")
+DATA_SECONDS_PER_UNIT = {
+    CSV_DATA_COLUMNS: 1,
+    XLSX_DATA_COLUMNS: 60,
+    ("Absolute time", "Relative time (min)"): 60,
+}
+DATA_HEADERS = tuple(DATA_SECONDS_PER_UNIT)
 
 def measurement_ranges(function: str, spec: ChannelSpec | None = None) -> tuple[str, ...]:
     """Return the range choices for the instrument model and plug-in module of a channel."""
@@ -40,6 +52,25 @@ class ChannelSettings:
     unit: str
     scale: bool
     coefficients: tuple[str, str, str]
+    custom_formula: str = ""
+    alarm_minimum: str = ""
+    alarm_maximum: str = ""
+    alarm_beep: bool = False
+    alarm_email: bool = False
+    alarm_stop: bool = False
+
+    def alarm_limits(self) -> tuple[float | None, float | None]:
+        """Parse optional limits in the units of the scaled reading."""
+        try:
+            minimum, maximum = (float(value) if value else None
+                                for value in (self.alarm_minimum, self.alarm_maximum))
+            if any(value is not None and not isfinite(value) for value in (minimum, maximum)):
+                raise ValueError
+        except ValueError as exc:
+            raise ValueError(tr("Invalid alarm threshold on channel {channel}.", channel=self.spec.number)) from exc
+        if minimum is not None and maximum is not None and minimum > maximum:
+            raise ValueError(tr("Alarm minimum exceeds maximum on channel {channel}.", channel=self.spec.number))
+        return minimum, maximum
 
     def validate(self) -> None:
         """Reject functions, ranges and coefficients that this channel configuration cannot use."""
@@ -55,6 +86,13 @@ class ChannelSettings:
                 valid = False
             if not valid:
                 raise ValueError(tr("Channel {channel} requires numeric coefficients with a decimal point.", channel=channel))
+        self.alarm_limits()
+        if self.custom_formula:
+            try:
+                parse_scaling(self.custom_formula)
+            except ValueError as exc:
+                raise ValueError(tr("Invalid custom formula on channel {channel}: {error}",
+                                    channel=channel, error=exc)) from exc
 
 
 @dataclass
@@ -79,7 +117,13 @@ def configuration_rows(instruments: list[InstrumentSettings]):
 
     yield ()
     yield ("Channels",)
-    yield CHANNEL_HEADER
+    has_custom_formulas = any(ch.custom_formula for device in instruments for ch in device.channels)
+    has_alarms = any(ch.alarm_minimum or ch.alarm_maximum for device in instruments for ch in device.channels)
+    has_actions = any(ch.alarm_beep or ch.alarm_email or ch.alarm_stop
+                      for device in instruments for ch in device.channels)
+    header = CHANNEL_HEADER if has_custom_formulas else POLYNOMIAL_CHANNEL_HEADER
+    yield (*header, *(ALARM_COLUMNS if has_alarms or has_actions else ()),
+           *(ALARM_ACTION_COLUMNS if has_actions else ()))
     for device in instruments:
         for ch in device.channels:
             ch.validate()
@@ -87,6 +131,9 @@ def configuration_rows(instruments: list[InstrumentSettings]):
                 device.port, ch.spec.number, ch.spec.module,
                 ch.name, int(ch.scan), ch.function, ch.measurement_range, ch.unit,
                 int(ch.scale), *ch.coefficients,
+                *((ch.custom_formula,) if has_custom_formulas else ()),
+                *((ch.alarm_minimum, ch.alarm_maximum) if has_alarms or has_actions else ()),
+                *((int(ch.alarm_beep), int(ch.alarm_email), int(ch.alarm_stop)) if has_actions else ()),
             )
 
 
@@ -155,17 +202,31 @@ def read_configuration_stream(source):
         raise ValueError(tr("The configuration contains no instruments."))
     if has_channels:
         channel_header = tuple(next(reader, ()))
-        if channel_header not in (CHANNEL_HEADER, LEGACY_CHANNEL_HEADER):
+        has_actions = channel_header[-3:] == ALARM_ACTION_COLUMNS
+        base_header = channel_header[:-3] if has_actions else channel_header
+        has_alarms = base_header[-2:] == ALARM_COLUMNS
+        if has_alarms:
+            base_header = base_header[:-2]
+        if base_header not in (CHANNEL_HEADER, POLYNOMIAL_CHANNEL_HEADER, LEGACY_CHANNEL_HEADER):
             raise ValueError(tr("Invalid channel header."))
         seen: set[tuple[str, int]] = set()
         for row in reader:
             if not row:
                 continue
-            if tuple(row[:2]) in DATA_HEADERS:
+            if tuple(row[:2]) in DATA_HEADERS or tuple(row) == ALARM_STATUS_MARKER:
                 break
             if len(row) != len(channel_header):
                 raise ValueError(tr("Invalid channel row at line {line}.", line=reader.line_num))
-            saved_functions = row.pop(3) if channel_header == LEGACY_CHANNEL_HEADER else None
+            beep, email, stop = row[-3:] if has_actions else ("0", "0", "0")
+            if has_actions:
+                del row[-3:]
+            if any(value not in ("0", "1") for value in (beep, email, stop)):
+                raise ValueError(tr("Invalid alarm actions."))
+            minimum, maximum = row[-2:] if has_alarms else ("", "")
+            if has_alarms:
+                del row[-2:]
+            saved_functions = row.pop(3) if base_header == LEGACY_CHANNEL_HEADER else None
+            formula = row.pop() if base_header == CHANNEL_HEADER else ""
             port, number, module, name, scan, function, measure_range, unit, scale, a, b, c = row
             address = int(number)
             if (port not in instruments or (port, address) in seen
@@ -186,7 +247,7 @@ def read_configuration_stream(source):
                                       for choice in functions)
             settings = ChannelSettings(
                 ChannelSpec(address, functions, module, model),
-                name, scan == "1", function, measure_range, unit, scale == "1", (a, b, c),
+                name, scan == "1", function, measure_range, unit, scale == "1", (a, b, c), formula, minimum, maximum, beep == "1", email == "1", stop == "1",
             )
             settings.validate()
             instruments[port].channels.append(settings)
