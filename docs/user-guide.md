@@ -88,6 +88,8 @@ Select multiple cells in **Marker** or **Linestyle** to apply a dropdown choice 
 
 On the time plot, DATAC adjusts the displayed detail to the view. The overview keeps the minima and maxima of groups of points. Zoom in to see individual readings. During acquisition, automatic axes grow in steps. DATAC records every measurement.
 
+The on-screen graph uses hardware-accelerated OpenGL when available and falls back to CPU rendering.
+
 The toolbar above the plot groups **Reset plot view**, **Expand graph**, **Zoom** and **Curve highlighting**. Enable zoom and drag across the plot to set both axis limits. Press Esc during the drag to cancel the selection. Turn on **Curve highlighting** to highlight a curve and its legend entry when you hover over either. Right-click either to **Isolate curve** or **Show all curves**. The plot's context menu also offers **Show all curves**.
 
 **Scale** in the graph rescales each curve by a power of ten for display. The factor appears in the table and legend. This is separate from the sensor conversion in **Sensors**. A channel name such as `$$\alpha_2$$` displays as formatted math in the graph, its legend and the channel-name columns.
@@ -113,6 +115,12 @@ Running the exported script requires pandas and Matplotlib. XLSX input also requ
 
 - **File → Save acquisition file** saves the current instrument and sensor configuration. You can save it before starting a scan. Existing measurements are included when the configuration of the scanned channels still matches. DATAC tells you when it saves the configuration alone.
 - **File → Load acquisition file** reopens a DATAC CSV or XLSX file. If it contains measurements, DATAC restores them in **Scan and Data** and **Graph**. DATAC also checks which saved instruments are available for a new run.
+
+## Simulate an acquisition
+
+Follow the steps to launch DATAC from a terminal and add `--simulate` to the launch command. Use `--simulate 3` to simulate three scanners. [Launch from a terminal](../README.md#launch-from-a-terminal)
+
+In **Device Setup**, click **Detect** and select the simulated 34972A scanners. In **Sensors**, check **Scan** for the channels you want to measure, then start the acquisition in **Scan and Data**. DATAC displays and records the simulated measurements using the usual acquisition settings.
 
 ## If an instrument is unavailable
 

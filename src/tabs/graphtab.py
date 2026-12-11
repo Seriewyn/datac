@@ -872,7 +872,10 @@ class GraphTab(QWidget):
         menu.aboutToHide.connect(self._hide_plot_context_actions)
         self._hide_plot_context_actions()
 
-        names = ("Transforms", "Downsample", "Average", "Alpha", "Grid")
+        _, downsample, *_ = plot.ctrlMenu.actions()
+        plot.ctrlMenu.removeAction(downsample)
+        plot.ctrl.phasemapCheck.hide()
+        names = ("Transforms", "Average", "Alpha", "Grid")
         self._plot_option_actions = tuple(zip(names, plot.ctrlMenu.actions()))
         for name, action in self._plot_option_actions:
             menu.addAction(action)

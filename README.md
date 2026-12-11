@@ -10,9 +10,9 @@ DATAC stands for **Data Acquisition**. It is a desktop application for configuri
 
 | Instrument | Connection | Windows and Linux driver | DATAC on macOS |
 | --- | --- | --- | --- |
-| Agilent / HP 34970A | RS-232 or GPIB | Serial driver or compatible GPIB driver | RS-232 with a compatible adapter can be tried. GPIB is unverified. |
-| Keysight 34972A | USB or LAN | Keysight IO Libraries Suite for the standard setup | Keysight setup unavailable. PyVISA-py over LAN or USB is unverified. |
-| Keysight DAQ970A | USB or LAN | Keysight IO Libraries Suite for the standard setup | Keysight setup unavailable. PyVISA-py over LAN or USB is unverified. |
+| Agilent / HP 34970A | <ul><li>RS-232, including via an FTDI Chipi-X10 USB-to-RS-232 adapter</li><li>GPIB</li></ul> | <ul><li>Serial driver</li><li>Compatible GPIB driver (not verified)</li></ul> | <ul><li>RS-232 with a compatible adapter can be tried.</li><li>GPIB is unverified.</li></ul> |
+| Keysight 34972A | <ul><li>USB</li><li>LAN</li><ul> | Keysight IO Libraries Suite | Keysight driver unavailable. PyVISA-py over LAN or USB is unverified. |
+| Keysight DAQ970A | <ul><li>USB </li><li>LAN</li><ul> | Keysight IO Libraries Suite | Keysight driver unavailable. PyVISA-py over LAN or USB is unverified. |
 
 If your instrument is missing from this list, [open an issue](https://github.com/Seriewyn/datac/issues/new) to request support.
 
@@ -114,23 +114,6 @@ cd src
 python main.py
 ```
 
-#### Simulate an acquisition instrument
-
-From `src`, run `python main.py --simulate` with the project environment active
-to simulate one scanner, or run `python main.py --simulate 3` to simulate three.
-
-In **Device Setup**, click **Detect** and select the simulated 34972A scanners.
-In **Sensors**, check **Scan** for the channels you want to measure, then start
-the acquisition in **Scan and Data**. The simulator produces varying values
-with random noise. DATAC displays and records them using the usual acquisition
-settings.
-
-#### Graph hardware acceleration
-
-DATAC uses Qt's OpenGL viewport by default if a hardware renderer is available.
-It falls back to CPU rendering otherwise. Image and Python exports keep their
-existing rendering paths.
-
 #### Add the Linux source checkout to the application menu
 
 From the repository root, after setting up the Python environment, run:
@@ -175,13 +158,16 @@ It removes the menu entry, installed icons and standalone executable. Preference
 
 Install **Keysight IO Libraries Suite** for the standard **34972A** and **DAQ970A** setup on Windows or Linux. Driver availability also depends on the interface and OS version.
 
-- **Windows x64** – [Download IO Libraries Suite 2026 Update 1](https://www.keysight.com/ch/de/lib/software-detail/computer-software/io-libraries-suite-downloads-2175637/keysight-io-libraries-suite-2026-update-1.html). Select **Download Windows x64 IOLS**.
-- **Linux x64** – [Download IO Libraries Suite 2025 for Linux](https://www.keysight.com/us/content/lib/software-detail/computer-software/io-libraries-suite-downloads-2175637/keysight-io-libraries-suite-2025-for-linux.html). Download both the **Prerequisite** and **Main** packages and install them in that order on a supported distribution.
-- **Other versions and architectures** – [Keysight download catalog](https://www.keysight.com/zz/en/lib/software-detail/computer-software/io-libraries-suite-downloads-2175637.html).
+On the [Keysight IO Libraries Suite download page](https://www.keysight.com/zz/en/lib/software-detail/computer-software/io-libraries-suite-downloads-2175637.html), select your platform.
+
+- **Windows x64** – Select **Windows**, then **Download Windows x64 IOLS**.
+- **Linux x64** – Select **Linux**. Download the **Prerequisite** and **Main** packages and install them in that order on a supported distribution.
 
 The Linux release provides a VISA driver for Linux. Keysight provides no macOS release, and the Linux package cannot be installed natively on macOS. On a Mac, you can try **PyVISA-py**, which is included in DATAC's dependencies, preferably over LAN. For USB, also install libusb. Operation with each instrument and interface remains unverified on macOS. **NI-VISA** is another option where your macOS version and interface are supported (see [PyVISA-py requirements](https://pyvisa.readthedocs.io/projects/pyvisa-py/en/stable/installation.html) and [NI-VISA compatibility](https://www.ni.com/en/support/documentation/compatibility/17/ni-visa-features-and-operating-system-compatibility.html)).
 
-For RS-232, use a serial adapter recognized by your OS. GPIB requires a compatible driver for your GPIB adapter. For USB, your account needs access to the instrument. For LAN, check that the computer and instrument can reach one another.
+To connect the 34970A over RS-232 from a computer without a serial port, use a USB-to-RS-232 adapter recognized by your operating system. For example, the Chipi-X10 connects to the computer over USB and provides a DB9 serial connector. [FTDI Chipi-X10 product page](https://ftdichip.com/products/chipi-x10/)
+
+GPIB requires a compatible driver for your GPIB adapter. For USB, your account needs access to the instrument. For LAN, check that the computer and instrument can reach one another.
 
 On Debian or Ubuntu, install the `python3-venv` package if Python cannot create the virtual environment. For RS-232 access on these distributions, add your account to the `dialout` group, then sign out and back in.
 

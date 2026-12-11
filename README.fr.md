@@ -10,9 +10,9 @@ DATAC, pour **Data Acquisition**, est une application de bureau qui permet de co
 
 | Centrale | Connexion | Pilote sous Windows et Linux | Compatibilité macOS dans DATAC |
 | --- | --- | --- | --- |
-| Agilent / HP 34970A | RS-232 ou GPIB | Pilote série ou pilote GPIB compatible | RS-232 avec un adaptateur compatible, à vérifier. GPIB non validé. |
-| Keysight 34972A | USB ou réseau local | Keysight IO Libraries Suite pour la configuration standard | Configuration Keysight indisponible. PyVISA-py via le réseau ou l’USB à vérifier. |
-| Keysight DAQ970A | USB ou réseau local | Keysight IO Libraries Suite pour la configuration standard | Configuration Keysight indisponible. PyVISA-py via le réseau ou l’USB à vérifier. |
+| Agilent / HP 34970A | <ul><li>RS-232, y compris via un adaptateur USB vers RS-232 FTDI Chipi-X10</li><li>GPIB</li></ul> | <ul><li>Pilote série</li><li>Pilote GPIB compatible (non vérifié)</li></ul> | <ul><li>RS-232 avec un adaptateur compatible, à essayer.</li><li>GPIB non vérifié.</li></ul> |
+| Keysight 34972A | <ul><li>USB</li><li>Réseau local (LAN)</li></ul> | Keysight IO Libraries Suite | Pilote Keysight indisponible. PyVISA-py via le réseau local ou l’USB reste à vérifier. |
+| Keysight DAQ970A | <ul><li>USB</li><li>Réseau local (LAN)</li></ul> | Keysight IO Libraries Suite | Pilote Keysight indisponible. PyVISA-py via le réseau local ou l’USB reste à vérifier. |
 
 Pour demander la prise en charge d’un autre instrument, [ouvrez un ticket sur GitHub](https://github.com/Seriewyn/datac/issues/new).
 
@@ -114,16 +114,6 @@ cd src
 python main.py
 ```
 
-#### Simuler une centrale d’acquisition
-
-Depuis `src`, activez l’environnement Python du projet et exécutez `python main.py --simulate` pour simuler une centrale, ou `python main.py --simulate 3` pour en simuler trois.
-
-Dans **Instruments**, cliquez sur **Détecter** et sélectionnez les centrales 34972A simulées. Dans **Capteurs**, cochez **Balayer** pour les voies à mesurer, puis lancez l’acquisition dans **Acquisition et données**. Le simulateur produit des valeurs variables avec du bruit aléatoire. DATAC les affiche et les enregistre avec les paramètres d’acquisition habituels.
-
-#### Accélération matérielle du graphique
-
-DATAC utilise par défaut le moteur OpenGL de Qt lorsqu’un rendu matériel est disponible. Sinon, le rendu est effectué par le processeur. Les exports d’image et de code Python utilisent leurs propres méthodes de rendu.
-
 #### Ajouter DATAC au menu des applications Linux depuis les sources
 
 Après avoir créé l’environnement Python du projet, exécutez cette commande depuis la racine du dépôt.
@@ -168,13 +158,16 @@ Le script supprime l’entrée du menu, les icônes installées et l’exécutab
 
 Pour les **34972A** et **DAQ970A**, installez **Keysight IO Libraries Suite** pour utiliser la configuration standard sous Windows ou Linux. Le choix du pilote dépend aussi de l’interface et de la version de votre système.
 
-- **Windows x64** – [Télécharger IO Libraries Suite 2026 Update 1](https://www.keysight.com/ch/de/lib/software-detail/computer-software/io-libraries-suite-downloads-2175637/keysight-io-libraries-suite-2026-update-1.html). Sélectionnez **Download Windows x64 IOLS**.
-- **Linux x64** – [Télécharger IO Libraries Suite 2025 pour Linux](https://www.keysight.com/us/content/lib/software-detail/computer-software/io-libraries-suite-downloads-2175637/keysight-io-libraries-suite-2025-for-linux.html). Téléchargez les deux paquets **Prerequisite** et **Main**, puis installez-les dans cet ordre sur une distribution prise en charge.
-- **Autres versions et architectures** – [Catalogue des téléchargements Keysight](https://www.keysight.com/zz/en/lib/software-detail/computer-software/io-libraries-suite-downloads-2175637.html).
+Choisissez votre plateforme sur la [page de téléchargement de Keysight IO Libraries Suite](https://www.keysight.com/fr/content/lib/software-detail/computer-software/io-libraries-suite-downloads-2175637.html).
+
+- **Windows x64** – Sélectionnez **Windows**, puis **Download Windows x64 IOLS**.
+- **Linux x64** – Sélectionnez **Linux**. Téléchargez les paquets **Prerequisite** et **Main**, puis installez-les dans cet ordre sur une distribution prise en charge.
 
 L’édition Linux fournit un pilote VISA pour Linux. Keysight ne propose pas d’édition macOS et le paquet Linux ne s’installe pas nativement sur macOS. Sur Mac, vous pouvez essayer **PyVISA-py**, inclus dans les dépendances de DATAC, de préférence par réseau local. En USB, installez également libusb. Le fonctionnement avec chaque centrale et interface reste à vérifier sous macOS. **NI-VISA** constitue une autre piste si votre version de macOS et l’interface sont prises en charge (voir [les prérequis de PyVISA-py](https://pyvisa.readthedocs.io/projects/pyvisa-py/en/stable/installation.html) et [la matrice de compatibilité NI-VISA](https://www.ni.com/en/support/documentation/compatibility/17/ni-visa-features-and-operating-system-compatibility.html)).
 
-Pour une liaison RS-232, utilisez un adaptateur série reconnu par votre système. Une liaison GPIB nécessite un pilote compatible avec votre adaptateur GPIB. En USB, votre compte doit pouvoir accéder à l’instrument. En réseau local, vérifiez que le poste et la centrale peuvent communiquer.
+Pour relier la 34970A en RS-232 à un ordinateur sans port série, utilisez un adaptateur USB vers RS-232 reconnu par votre système. Le Chipi-X10, par exemple, se branche en USB côté ordinateur et fournit un connecteur série DB9. [Fiche constructeur FTDI Chipi-X10](https://ftdichip.com/products/chipi-x10/)
+
+Une liaison GPIB nécessite un pilote compatible avec votre adaptateur GPIB. En USB, votre compte doit pouvoir accéder à l’instrument. En réseau local, vérifiez que le poste et la centrale peuvent communiquer.
 
 Sous Debian ou Ubuntu, installez le paquet `python3-venv` si Python ne parvient pas à créer l’environnement virtuel. Pour accéder à un port RS-232, ajoutez votre compte au groupe `dialout`, puis déconnectez-vous et reconnectez-vous.
 

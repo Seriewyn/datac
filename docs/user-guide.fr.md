@@ -88,6 +88,8 @@ Sélectionnez plusieurs cellules de la colonne **Marqueur** ou **Style de trait*
 
 Sur le graphique temporel, DATAC adapte le détail à la vue. La vue d’ensemble conserve les minima et maxima par groupes de points. Zoomez pour retrouver les mesures individuelles. Pendant l’acquisition, les axes en mode automatique s’agrandissent par paliers. DATAC enregistre toutes les mesures.
 
+À l’écran, le graphique utilise l’accélération OpenGL lorsqu’elle est disponible. Sinon, le processeur assure le rendu.
+
 La barre d’outils permet de **Réinitialiser la vue du graphique**, d’**Agrandir le graphique**, de **Zoomer** et d’activer la **Surbrillance des courbes**. Pour zoomer, sélectionnez un rectangle à la souris. Appuyez sur Échap pendant le glisser pour annuler. Si la surbrillance est activée, survolez une courbe ou son entrée de légende pour les faire ressortir. Faites un clic droit sur l’une ou l’autre pour **Isoler cette courbe** ou **Afficher toutes les courbes**. Cette dernière option est aussi disponible via un clic droit sur le graphique.
 
 Dans le graphique, **Échelle** ajuste l’affichage de chaque courbe par une puissance de dix. Le facteur apparaît dans le tableau et dans la légende. La conversion des mesures se règle dans **Capteurs**. Un nom de voie tel que `$$\alpha_2$$` s’affiche en notation mathématique dans le graphique, la légende et les colonnes de nom de voie.
@@ -113,6 +115,12 @@ Le script exporté nécessite pandas et Matplotlib. La lecture au format XLSX n�
 
 - **Fichier → Enregistrer le fichier d’acquisition** sauvegarde la configuration des instruments et des capteurs. Vous pouvez l’utiliser avant de commencer un balayage. Les mesures déjà enregistrées sont incluses si la configuration des voies acquises correspond toujours. DATAC indique quand seule la configuration a été enregistrée.
 - **Fichier → Charger un fichier d’acquisition** rouvre un fichier DATAC CSV ou XLSX. S’il contient des mesures, elles sont restaurées dans **Acquisition et données** et **Graphique**. DATAC vérifie aussi quels instruments du fichier sont disponibles pour une nouvelle acquisition.
+
+## Simuler une acquisition
+
+Lancez DATAC depuis un terminal et ajoutez `--simulate` à la commande de lancement. Utilisez `--simulate 3` pour simuler trois centrales. [Lancer DATAC depuis un terminal](../README.fr.md#lancer-datac-depuis-un-terminal)
+
+Dans **Instruments**, cliquez sur **Détecter** et sélectionnez les centrales 34972A simulées. Dans **Capteurs**, cochez **Balayer** pour les voies à mesurer, puis lancez l’acquisition dans **Acquisition et données**. DATAC affiche et enregistre les mesures simulées avec les paramètres d’acquisition habituels.
 
 ## Si un instrument est indisponible
 

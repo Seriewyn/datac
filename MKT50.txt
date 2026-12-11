@@ -1,0 +1,69 @@
+Attribute VB_Name = "MKT50"
+Sub Ouvre_MKT50()
+    Load UserForm6
+    UserForm6.NETComm6.InBufferCount = 0
+    UserForm6.NETComm6.CommPort = 1 'à changer
+   ' UserForm6.NETComm6.Settings = "9600,n,8,1" '115200
+    If UserForm6.NETComm6.PortOpen = True Then
+        Exit Sub
+    End If
+    UserForm6.NETComm6.PortOpen = True
+End Sub
+Sub Ferme_MKT50()
+     
+     
+     If UserForm6.NETComm6.PortOpen = True Then
+        UserForm6.NETComm6.PortOpen = False
+    End If
+    Unload UserForm6
+End Sub
+Sub Lecture_MKT50()
+    'Envoi de la commande:
+        UserForm6.NETComm6.Output = "GET DATA" + vbCr
+        tempo (0.5)
+        NbLigne = 7
+        'Construction de chaines de caractères contenant chaque mesure
+        'Les caractères (chiffres, E, +) etant mis bout-à-bout.
+        'Chaque mesure étant suivie d'une virgule sauf la dernière suivie d'un LineFeed
+        'Code ASCII de LineFeed (LF) = 10, d'où le Chr$(10)
+        MKTProcessValue_Read = UserForm6.NETComm6.InputData
+'        Stop
+        MKTProcessValue_Read = Mid(MKTProcessValue_Read, 1, Len(MKTProcessValue_Read) - 2)
+'        Stop
+        ReDim XxXTEMP(NbLigne)
+        For i = 1 To NbLigne
+            xx = ""
+            Do While xx <> Chr$(13) And xx <> vbCrLf ' Chr$(10)
+                XxXTEMP(i) = XxXTEMP(i) + xx
+                xx = Left(MKTProcessValue_Read, 1)
+'                Stop
+                If Len(MKTProcessValue_Read) > 0 Then
+                    toto2 = Right(MKTProcessValue_Read, Len(MKTProcessValue_Read) - 1)
+                    MKTProcessValue_Read = toto2
+                Else: GoTo 100
+                End If
+            Loop
+        Next
+100:
+        For i = 2 To NbLigne
+            Toto3 = XxXTEMP(i)
+            XxXTEMP(i) = Right(Toto3, Len(Toto3) - 1)
+        Next i
+        Temps = XxXTEMP(1)
+        TempPT100_REF = XxXTEMP(4)
+      '  Stop
+        TempPT100_REF = Mid(XxXTEMP(4), 6, Len(XxXTEMP(4)) - 7)
+       'Stop
+        TempPT100_Vero = XxXTEMP(5)
+      '  Stop
+        TempPT100_Vero = Mid(XxXTEMP(5), 6, Len(XxXTEMP(5)) - 7)
+Stop
+        xXx(1) = Temps
+        xXx(2) = TempPT100_REF
+        xXx(3) = TempPT100_Vero
+End Sub
+Sub Test_MKT50()
+Call Ouvre_MKT50
+Call Lecture_MKT50
+Call Ferme_MKT50
+End Sub
