@@ -103,7 +103,7 @@ def confirm_yes_no(parent, title, message, icon=MessageBox.Icon.Question):
 
 
 def choose_file(parent, title, initial_directory, filters="", *, save=False, directory=False,
-                confirm_overwrite=True, suggested_name=""):
+                confirm_overwrite=True, suggested_name="", multiple=False):
     """Open a themed file or folder picker and return the chosen path and filter."""
     options = QFileDialog.Option(0)
     if directory:
@@ -112,14 +112,16 @@ def choose_file(parent, title, initial_directory, filters="", *, save=False, dir
         parent, title, initial_directory, filters,
         accept_mode=QFileDialog.AcceptMode.AcceptSave if save else QFileDialog.AcceptMode.AcceptOpen,
         file_mode=(QFileDialog.FileMode.Directory if directory else
-                   QFileDialog.FileMode.AnyFile if save else QFileDialog.FileMode.ExistingFile),
+                   QFileDialog.FileMode.AnyFile if save else
+                   QFileDialog.FileMode.ExistingFiles if multiple else QFileDialog.FileMode.ExistingFile),
         options=options,
         suggested_name=suggested_name,
         confirm_overwrite=confirm_overwrite,
     )
     try:
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            return dialog.selectedFiles()[0], dialog.selectedNameFilter()
+            files = dialog.selectedFiles()
+            return (files if multiple else files[0]), dialog.selectedNameFilter()
         return "", ""
     finally:
         dialog.deleteLater()

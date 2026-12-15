@@ -129,6 +129,8 @@ class GraphCurve(pg.PlotDataItem):
     def __init__(self, *, optimize_display=True, **options):
         self.optimize_display = optimize_display
         self.screen_sample_limit = None
+        self._prepared_coordinates = False
+        self._prepared_screen = False
         self._building_display = False
         self._screen_cache = None
         super().__init__()
@@ -143,7 +145,8 @@ class GraphCurve(pg.PlotDataItem):
         self.setData(dynamicRangeLimit=None, **options)
 
     def _auto_screen_detail(self):
-        return self.optimize_display and self.opts["downsample"] == 1 and not self.opts["autoDownsample"]
+        return (self.optimize_display and not self._prepared_screen
+                and self.opts["downsample"] == 1 and not self.opts["autoDownsample"])
 
     def _screen_detail_key(self, view):
         budget = max(MIN_SCREEN_SAMPLES, int(view.width()) * SAMPLES_PER_PIXEL)
@@ -154,6 +157,10 @@ class GraphCurve(pg.PlotDataItem):
         return budget, ranges
 
     def _getDisplayDataset(self):
+        if self._prepared_coordinates and self._datasetMapped is None:
+            # The graph worker has already mapped these coordinates. Qt still
+            # owns the display dataset and any user-selected downsampling.
+            self._datasetMapped = self._dataset
         dataset = super()._getDisplayDataset()
         if not self._building_display:
             return dataset
@@ -175,6 +182,11 @@ class GraphCurve(pg.PlotDataItem):
         rendered = type(dataset)(x, y)
         self._screen_cache = (dataset, key, rendered)
         return rendered
+
+    def set_prepared_data(self, x, y, *, screen_prepared=False):
+        self._prepared_coordinates = True
+        self._prepared_screen = screen_prepared
+        self.setData(x, y)
 
     def updateItems(self, styleUpdate=True):
         self._building_display = True

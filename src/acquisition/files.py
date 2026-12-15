@@ -10,13 +10,14 @@ import os
 from pathlib import Path
 import re
 from shutil import copyfileobj
+from stat import S_ISREG
 from tempfile import NamedTemporaryFile
 
 from PySide6.QtCore import QLockFile
 
 from acquisition.configuration import (
     ALARM_STATUS_HEADER, ALARM_STATUS_MARKER, CSV_DATA_COLUMNS, DATA_SECONDS_PER_UNIT, XLSX_DATA_COLUMNS, InstrumentSettings,
-    configuration_rows, read_configuration_stream,
+    CSV_SEPARATOR, configuration_rows, csv_separator, read_configuration_stream,
 )
 from localization import tr
 from instruments.drivers import IDN
@@ -24,6 +25,11 @@ from instruments.drivers import IDN
 
 LEGACY_DEFAULT_TEMPLATE = "acquisition_%A%M%d-%h-%m-%s"
 DEFAULT_TEMPLATE = "%A%M%d-%h-%m-%s_data"
+MULTI_FOLDER_KEY = "acquisition/multi_folder_template"
+MULTI_FILENAME_KEY = "acquisition/multi_filename_template"
+DEFAULT_MULTI_FOLDER = "%A%M%d-%h-%m-%s_acquisition"
+DEFAULT_MULTI_FILENAME = "%c_data"
+LAST_ACQUISITION_KEY = "acquisition/last_completed_acquisition"
 EXPORT_TIMESTAMP_FORMAT = "%Y%m%d-%H-%M-%S"
 DATE_CODES = {"d": "%d", "M": "%m", "A": "%Y", "a": "%y",
               "h": "%H", "m": "%M", "s": "%S"}
@@ -37,6 +43,7 @@ class AcquisitionSample:
     minutes: float
     values: list[float]
     alarm_codes: list[int] | None = None
+    after_pause: bool = False
 
 
 @dataclass
@@ -51,6 +58,7 @@ class AcquisitionData:
     source_stamp: tuple[int, ...] | None = None
     source_seconds_per_unit: int = 1
     export_alarms: bool = False
+    delimiter: str = CSV_SEPARATOR
 
     def set_source(self, path, *, seconds_per_unit):
         self.source = Path(path).absolute()
@@ -67,6 +75,35 @@ def file_stamp(stat):
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
 
+def remember_completed_acquisition(settings, recordings):
+    """Replace the remembered files with those from a single acquisition."""
+    settings.setValue(LAST_ACQUISITION_KEY, {
+        recording.instruments[0].port: [str(recording.source), *map(str, recording.source_stamp)]
+        for recording in recordings if recording.samples and recording.source_stamp is not None
+    })
+
+
+def last_completed_recording(saved, displayed):
+    """Retrieve the remembered recording, reusing the displayed data when it matches."""
+    if len(saved) != 5:
+        return None
+    filename, *stamp = saved
+    path = Path(filename)
+    try:
+        stat = path.stat()
+        current_stamp = file_stamp(stat)
+        if not S_ISREG(stat.st_mode) or list(map(str, current_stamp)) != stamp:
+            return None
+        if displayed is not None and displayed.source == path and displayed.source_stamp == current_stamp:
+            return displayed
+        recording = read_acquisition(path)
+        if recording.source_stamp == current_stamp:
+            return recording
+    except (OSError, ValueError, csv.Error):
+        return None
+    return None
+
+
 @dataclass(frozen=True)
 class RecordingContinuation:
     """Carry the on-disk format and the last recorded time into the scan worker."""
@@ -75,16 +112,22 @@ class RecordingContinuation:
     timestamp: datetime
     minutes: float
     export_alarms: bool = False
+    delimiter: str = CSV_SEPARATOR
 
     @classmethod
     def from_acquisition(cls, recorded):
         if (recorded is None or recorded.source_stamp is None or not recorded.samples
-                or recorded.source_rows != len(recorded.samples) or recorded.source is None
-                or not recorded.source.is_file()):
+                or recorded.source_rows != len(recorded.samples) or recorded.source is None):
+            return None
+        try:
+            stat = recorded.source.stat()
+        except OSError:
+            return None
+        if not S_ISREG(stat.st_mode) or file_stamp(stat) != recorded.source_stamp:
             return None
         last = recorded.samples[-1]
         return cls(recorded.source_stamp, recorded.source_seconds_per_unit,
-                   last.timestamp, last.minutes, recorded.export_alarms)
+                   last.timestamp, last.minutes, recorded.export_alarms, recorded.delimiter)
 
 
 def acquisition_template(settings):
@@ -93,8 +136,22 @@ def acquisition_template(settings):
     return DEFAULT_TEMPLATE if template == LEGACY_DEFAULT_TEMPLATE else template
 
 
-def acquisition_filename(template, file_format, timestamp):
-    """Expand DATAC date codes and add the extension selected for this acquisition."""
+def migrate_multi_templates(settings):
+    """Update the previous built-in templates once and retain custom values."""
+    key = "acquisition/multi_templates_migrated"
+    if settings.value(key, False, type=bool):
+        return
+    for template_key, previous, current in (
+        (MULTI_FOLDER_KEY, "%A%M%d-%h-%m-%s", DEFAULT_MULTI_FOLDER),
+        (MULTI_FILENAME_KEY, "%A%M%d-%h-%m-%s_%c_data", DEFAULT_MULTI_FILENAME),
+    ):
+        if settings.value(template_key, "", type=str) == previous:
+            settings.setValue(template_key, current)
+    settings.setValue(key, True)
+
+
+def acquisition_name(template, timestamp, instrument_name=None):
+    """Expand date codes and the optional instrument name in a path component."""
     template = template.strip()
     if not template or "/" in template or "\\" in template:
         raise ValueError(tr("Enter a filename without a directory."))
@@ -104,6 +161,9 @@ def acquisition_filename(template, file_format, timestamp):
         code = match.group(1)
         if code == "%":
             return "%"
+        if code == "c" and instrument_name is not None:
+            safe_name = re.sub(r'[\x00-\x1f<>:"/\\|?*]', "_", instrument_name).strip(" .")
+            return safe_name or "instrument"
         if code not in DATE_CODES:
             raise ValueError(tr("Unknown naming code: {code}", code=match.group()))
         return timestamp.strftime(DATE_CODES[code])
@@ -111,6 +171,14 @@ def acquisition_filename(template, file_format, timestamp):
     name = re.sub(r"%(.|$)", expand, template)
     if os.name == "nt":
         name = name.replace(":", "-")
+    if not name or name in (".", "..") or any(ord(char) < 32 or char in '<>"|?*' for char in name):
+        raise ValueError(tr("Use a valid filename."))
+    return name
+
+
+def acquisition_filename(template, file_format, timestamp, instrument_name=None):
+    """Expand the filename and apply the selected format extension."""
+    name = acquisition_name(template, timestamp, instrument_name)
     suffix = Path(name).suffix.lower()
     if suffix in (".csv", ".xlsx"):
         name = name[:-len(suffix)]
@@ -129,8 +197,10 @@ def acquisition_export_filename(source: Path | None, suffix: str) -> str:
 
 
 def instrument_display_name(instrument):
-    """Choose the user name, the generated alias or the model and VISA resource."""
-    return instrument.name or instrument.default_name or f"{instrument.model} · {instrument.port}"
+    """Choose the user name, the generated alias, or the serial number."""
+    identity = IDN.parse(instrument.idn)
+    serial = identity.serial.strip() if identity.serial_number else ""
+    return instrument.name or instrument.default_name or serial or instrument.port
 
 
 def channel_display_name(instrument_name, number, name):
@@ -193,8 +263,10 @@ def _read_acquisition_rows(rows, *, xlsx=False):
     export_alarms = False
     configuration_width = 0
     for row in rows:
-        if tuple(row) == ALARM_STATUS_MARKER:
-            export_alarms = True
+        if tuple(row[:1]) == ALARM_STATUS_MARKER:
+            if len(row) < 2 or str(row[1]) not in ("0", "1"):
+                raise ValueError(tr("Invalid alarm status columns."))
+            export_alarms = str(row[1]) == "1"
             continue
         header = tuple(row[:2])
         if header in DATA_SECONDS_PER_UNIT:
@@ -278,13 +350,88 @@ def read_acquisition(path):
             raise ValueError(tr("Could not read the XLSX acquisition: {error}", error=exc)) from exc
     else:
         with path.open(encoding="utf-8-sig", newline="") as stream:
-            data = _read_acquisition_rows(csv.reader(stream, strict=True))
+            delimiter = csv_separator(stream)
+            data = _read_acquisition_rows(csv.reader(stream, delimiter=delimiter, strict=True))
+            data.delimiter = delimiter
     data.source = path.absolute()
     data.source_rows = len(data.samples)
     if file_stamp(path.stat()) != stamp:
         raise OSError(tr("The acquisition file changed while it was being read."))
     data.source_stamp = stamp
     return data
+
+
+
+def validate_instrument_names(instruments):
+    """Reject ambiguous names before recording, saving, or applying a configuration."""
+    names = set()
+    for instrument in instruments:
+        name = instrument_display_name(instrument)
+        key = name.casefold()
+        if key in names:
+            raise ValueError(tr("Instrument name already used: {name}. Choose unique instrument names.", name=name))
+        names.add(key)
+
+
+def read_acquisitions(paths):
+    """Read all selected files before checking that their instruments are distinct."""
+    recordings = [read_acquisition(path) for path in paths]
+    instruments = [instrument for recording in recordings for instrument in recording.instruments]
+    validate_instrument_names(instruments)
+    ports = {instrument.port for instrument in instruments}
+    if len(ports) != len(instruments):
+        raise ValueError(tr("The selected files contain the same instrument address more than once."))
+    return recordings
+
+
+def acquisition_parts(recording):
+    """Project a legacy multi-instrument file into individual recordings."""
+    if len(recording.instruments) == 1:
+        return [recording]
+    parts = []
+    offset = 0
+    for instrument in recording.instruments:
+        stop = offset + len(scanned_channels(instrument))
+        columns = recording.columns[offset:stop] if recording.columns is not None and stop > offset else None
+        samples = [
+            AcquisitionSample(sample.timestamp, sample.minutes, sample.values[offset:stop],
+                              sample.alarm_codes[offset:stop] if sample.alarm_codes is not None else None)
+            for sample in recording.samples
+        ] if columns is not None else []
+        parts.append(AcquisitionData([instrument], recording.has_channels, columns, samples,
+                                     export_alarms=recording.export_alarms))
+        offset = stop
+    return parts
+
+
+def multi_acquisition_paths(settings, directory, file_format, timestamp, instruments, *, folder=None):
+    """Reserve a new session directory and generate unique paths for its instruments."""
+    template = settings.value(MULTI_FILENAME_KEY, DEFAULT_MULTI_FILENAME, type=str)
+    filenames = {}
+    used = set()
+    for instrument in instruments:
+        filename = acquisition_filename(template, file_format, timestamp, instrument_display_name(instrument))
+        initial = Path(filename)
+        suffix = 2
+        while filename.casefold() in used:
+            filename = f"{initial.stem}-{suffix}{initial.suffix}"
+            suffix += 1
+        used.add(filename.casefold())
+        filenames[instrument.port] = filename
+
+    if folder is None:
+        template = settings.value(MULTI_FOLDER_KEY, DEFAULT_MULTI_FOLDER, type=str)
+        name = acquisition_name(template, timestamp)
+        directory.mkdir(parents=True, exist_ok=True)
+        suffix = 1
+        while True:
+            folder = directory / (name if suffix == 1 else f"{name}-{suffix}")
+            try:
+                folder.mkdir()
+                break
+            except FileExistsError:
+                suffix += 1
+    return {port: folder / filename for port, filename in filenames.items()}
 
 
 def alarm_code(value, minimum, maximum):
@@ -328,12 +475,11 @@ def write_acquisition_copy(path, data, replace_existing):
 
     def rows():
         """Yield configuration rows followed by the optional measurement block."""
-        yield from configuration_rows(data.instruments)
+        yield from configuration_rows(data.instruments, export_alarms=data.export_alarms)
         if data.columns is not None:
             yield ()
             time_columns = XLSX_DATA_COLUMNS if xlsx else CSV_DATA_COLUMNS
             if data.export_alarms:
-                yield ALARM_STATUS_MARKER
                 limits = [channel.alarm_limits() for instrument in data.instruments
                           for channel in scanned_channels(instrument)]
             yield (*time_columns, *_measurement_columns(data.columns, data.export_alarms))
@@ -355,7 +501,7 @@ def write_acquisition_copy(path, data, replace_existing):
     with NamedTemporaryFile(mode="w", encoding="utf-8", newline="", dir=path.parent, delete=False) as stream:
         temporary = Path(stream.name)
         try:
-            csv.writer(stream).writerows(rows())
+            csv.writer(stream, delimiter=CSV_SEPARATOR).writerows(rows())
             stream.close()
             _publish_file(temporary, path, replace_existing)
         finally:
@@ -375,9 +521,7 @@ class AcquisitionRecorder:
         self.xlsx = path.suffix.casefold() == ".xlsx"
         self.replace_existing = replace_existing
         self.continuation = continuation
-        self.prefix = [*configuration_rows(instruments), ()]
-        if export_alarms:
-            self.prefix.append(ALARM_STATUS_MARKER)
+        self.prefix = [*configuration_rows(instruments, export_alarms=export_alarms), ()]
         self.prefix.append((*CSV_DATA_COLUMNS, *_measurement_columns(names, export_alarms)))
         self.stream = None
         self.journal = None
@@ -414,7 +558,8 @@ class AcquisitionRecorder:
             else:
                 mode = "w" if self.replace_existing else "x"
                 self.stream = self.path.open(mode, encoding="utf-8", newline="")
-            self.writer = csv.writer(self.stream)
+            delimiter = self.continuation.delimiter if self.continuation and not self.xlsx else CSV_SEPARATOR
+            self.writer = csv.writer(self.stream, delimiter=delimiter)
             if self.xlsx or not self.continuation:
                 self.writer.writerows(self.prefix)
             self.stream.flush()
@@ -474,7 +619,7 @@ class AcquisitionRecorder:
             yield from self.prefix[:-1]
             yield (*XLSX_DATA_COLUMNS, *self.prefix[-1][2:])
             with self.journal.open(encoding="utf-8", newline="") as stream:
-                reader = csv.reader(stream)
+                reader = csv.reader(stream, delimiter=CSV_SEPARATOR)
                 for _ in self.prefix:
                     next(reader)
                 for absolute, seconds, *values in reader:
@@ -494,7 +639,7 @@ class AcquisitionRecorder:
         try:
             sheet = workbook["Datac"]
             with self.journal.open(encoding="utf-8", newline="") as stream:
-                reader = csv.reader(stream)
+                reader = csv.reader(stream, delimiter=CSV_SEPARATOR)
                 for _ in self.prefix:
                     next(reader)
                 for absolute, seconds, *values in reader:

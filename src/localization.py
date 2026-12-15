@@ -39,6 +39,9 @@ def configure_language(app, language):
         app._datac_translators.append(graph_translator)
 
 
+TIME_UNITS = (("s", 1), ("min", 60), ("h", 3600), ("d", 86400))
+
+
 def tr(text, *, language=None, **values):
     """Translate a source string and substitute named placeholders."""
     if (language or _language) == "fr":
@@ -78,9 +81,15 @@ def retranslate_widgets(root):
 
 
 FRENCH = {
+    "d": "j",
     "General": "Général",
     "Average visible curves": "Calculer la moyenne des courbes visibles",
     "Continue acquisition?": "Continuer l’acquisition ?",
+    "Continue in loaded files": "Continuer dans les fichiers chargés",
+    "All loaded instruments": "Toutes les centrales chargées",
+    "The loaded files can only be continued if every selected file still exists "
+    "and its sensor settings match.": "La reprise exige que chaque fichier sélectionné existe toujours "
+    "et que les réglages de ses capteurs correspondent.",
     "The sensor settings have not changed. Continue recording in {path}?": "Les paramètres des capteurs sont identiques. Continuer l’enregistrement dans {path} ?",
     "Choose No to start a new acquisition file.": "Choisis Non pour démarrer un nouveau fichier d’acquisition.",
     "The acquisition file is already in use.": "Le fichier d’acquisition est déjà utilisé.",
@@ -241,6 +250,14 @@ FRENCH = {
     "Unit": "Unité",
     "Scale": "Échelle",
     "Normalize": "Normaliser",
+    "Graph Y scale": "Échelle Y du graphe",
+    "Normalized": "Normalisée",
+    "Raw values": "Valeurs brutes",
+    "Reference": "Référence",
+    "Scale Y": "Échelle Y",
+    "Reference Y": "Référence Y",
+    "Positive measurement units per division": "Valeur positive d’une division dans l’unité de mesure",
+    "Measurement at the center line": "Valeur de mesure sur la ligne centrale",
     "Measurement": "Mesure",
     "Scaling (a+bx+cx²)": "Correction (a+bx+cx²)",
     "Unit text": "Unité",
@@ -326,6 +343,10 @@ FRENCH = {
     "End": "Fin",
     "Immediately": "Immédiatement",
     "Manual": "Manuel",
+    "Time window": "Fenêtre temporelle",
+    "From the beginning": "Depuis le début",
+    "Time window duration": "Durée de la fenêtre temporelle",
+    "Time window unit": "Unité de la fenêtre temporelle",
     "Never": "Jamais",
     "Fastest": "Au plus vite",
     "Scan interval": "Intervalle de balayage",
@@ -460,7 +481,16 @@ FRENCH = {
     "Invalid channel or function for channel {channel}.": "Voie ou fonction incorrecte pour la voie {channel}.",
     "Invalid range for channel {channel}.": "Gamme incorrecte pour la voie {channel}.",
     "Channel {channel} requires numeric coefficients with a decimal point.": "Les coefficients de la voie {channel} doivent être numériques, avec un point décimal.",
+    "The sensor settings have not changed for the files below. Continue recording in them?": "Les paramètres des capteurs sont identiques pour les fichiers ci-dessous. Voulez-vous y reprendre l’acquisition ?",
+    "Choose No to start new acquisition files.": "Choisissez Non pour créer de nouveaux fichiers d’acquisition.",
+    "Folder template for multiple instruments": "Modèle de dossier pour plusieurs centrales",
+    "Filename template for multiple instruments": "Modèle de fichier pour plusieurs centrales",
+    "Use %c for the instrument name in filenames for multiple instruments.": "Utilisez %c pour insérer le nom de la centrale dans les noms de fichier.",
+    "Instrument name already used: {name}. Choose unique instrument names.": "Le nom « {name} » est déjà utilisé. Choisissez un nom différent pour chaque centrale.",
+    "The selected files contain the same instrument address more than once.": "Les fichiers sélectionnés contiennent plusieurs fois la même adresse d’instrument.",
+    "Acquisition files saved to:\n{folder}": "Fichiers d’acquisition enregistrés dans :\n{folder}",
     "Expected a Datac configuration file.": "Un fichier de configuration DATAC est attendu.",
+    "An acquisition file must contain one instrument.": "Un fichier d’acquisition doit contenir une seule centrale.",
     "Invalid device header.": "En-tête des instruments incorrect.",
     "Invalid device row at line {line}.": "Instrument incorrect à la ligne {line}.",
     "Missing or duplicate device at line {line}.": "Instrument manquant ou en double à la ligne {line}.",

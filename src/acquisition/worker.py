@@ -239,6 +239,7 @@ class ScanWorker(QThread):
         elapsed_offset = 0.0
         next_publish = monotonic()
         pending = []
+        after_pause = self.continuation is not None
 
         def publish():
             if pending:
@@ -259,6 +260,7 @@ class ScanWorker(QThread):
                     paused_at = monotonic()
                     self._wait_until_resumed()
                     deadline += monotonic() - paused_at
+                    after_pause = after_pause or first_reading_at is not None
                     continue
                 started = monotonic()
                 timestamp = datetime.now()
@@ -273,7 +275,8 @@ class ScanWorker(QThread):
                 minutes = elapsed_offset + (started - first_reading_at) / 60
                 codes = [alarm_code(value, *limit) for value, limit in zip(values, limits)] if check_alarms else None
                 recorder.write(timestamp, minutes, values, codes if self.acquisition.export_alarms else None)
-                pending.append(AcquisitionSample(timestamp, minutes, values, codes))
+                pending.append(AcquisitionSample(timestamp, minutes, values, codes, after_pause=after_pause))
+                after_pause = False
                 if any(codes[row] for row in stop_rows):
                     break
                 recorded_at = monotonic()

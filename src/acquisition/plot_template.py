@@ -28,8 +28,8 @@ def read_acquisition(path, row_limit=None):
         sheet = pd.read_excel(path, sheet_name="Datac", header=None, dtype=object, keep_default_na=False)
         headers = (tuple(row) for row in sheet.iloc[:, :2].itertuples(index=False, name=None))
         for index, header in enumerate(headers):
-            if header == (*ALARM_STATUS_MARKER, ""):
-                export_alarms = True
+            if header[:1] == ALARM_STATUS_MARKER:
+                export_alarms = str(header[1]) == "1"
             if header in DATA_SECONDS_PER_UNIT:
                 labels = sheet.iloc[index, 2:].tolist()
                 while labels and labels[-1] == "":
@@ -39,13 +39,16 @@ def read_acquisition(path, row_limit=None):
                 return measurement_data(labels, data, export_alarms, DATA_SECONDS_PER_UNIT[header])
     else:
         with path.open(encoding="utf-8-sig", newline="") as stream:
-            for row in csv.reader(stream):
-                if tuple(row) == ALARM_STATUS_MARKER:
-                    export_alarms = True
+            stream.readline()
+            delimiter = ";" if stream.readline().startswith("Device;Port;") else ","
+            stream.seek(0)
+            for row in csv.reader(stream, delimiter=delimiter):
+                if tuple(row[:1]) == ALARM_STATUS_MARKER:
+                    export_alarms = str(row[1]) == "1"
                 header = tuple(row[:2])
                 if header in DATA_SECONDS_PER_UNIT:
                     labels = row[2:]
-                    data = pd.read_csv(stream, header=None, names=range(len(row)),
+                    data = pd.read_csv(stream, sep=delimiter, header=None, names=range(len(row)),
                                        dtype=str, keep_default_na=False, nrows=row_limit)
                     return measurement_data(labels, data, export_alarms, DATA_SECONDS_PER_UNIT[header])
     raise ValueError(f"No DATAC measurements found in {path}")
@@ -60,6 +63,13 @@ def measurement_data(labels, data, export_alarms, seconds_per_unit):
 def numeric(column):
     """Convert an acquisition column to numbers, accepting decimal commas and points."""
     return pd.to_numeric(column.astype(str).str.replace(",", ".", regex=False), errors="coerce")
+
+
+def plot_time(data, seconds_per_unit, origin=None):
+    if origin is None:
+        return numeric(data.iloc[:, 1]) * seconds_per_unit / SECONDS_PER_UNIT
+    timestamps = pd.to_datetime(data.iloc[:, 0], format="%d/%m/%Y %H:%M:%S.%f")
+    return (timestamps - pd.Timestamp(origin)).dt.total_seconds() / SECONDS_PER_UNIT
 
 
 def plot_coordinates(time, values):
@@ -109,12 +119,13 @@ def channel_label(label):
 
 def alternate_curves(labels, data, palette):
     """Match unambiguous channel styles and rescale the readings in the supplied acquisition."""
-    original_counts = Counter(ORIGINAL_CHANNELS)
+    original_channels = [label for _, _, channels in DATA_FILES for label in channels]
+    original_counts = Counter(original_channels)
     input_counts = Counter(labels)
     styles = {
-        ORIGINAL_CHANNELS[curve["column"] - 2]: curve for curve in CURVES
-        if original_counts[ORIGINAL_CHANNELS[curve["column"] - 2]] == 1
-        and input_counts[ORIGINAL_CHANNELS[curve["column"] - 2]] == 1
+        original_channels[curve["column"] - 2]: curve for curve in CURVES
+        if original_counts[original_channels[curve["column"] - 2]] == 1
+        and input_counts[original_channels[curve["column"] - 2]] == 1
     }
     used_colors = {curve["color"] for curve in styles.values()}
     colors = cycle([color for color in palette if color not in used_colors] or palette)
@@ -132,7 +143,13 @@ def alternate_curves(labels, data, palette):
         style = styles.get(header)
         if style is None:
             style = dict(color=next(colors), linestyle="-", marker="o", width=1.5, marker_size=5.25)
-        yield values, {**style, "label": channel_label(label), "exponent": exponent}
+        style = {**style, "label": channel_label(label), "exponent": exponent}
+        if REFERENCE_MODE and not style.get("reference_scale") and not finite_values.empty:
+            low, high = float(finite_values.min()), float(finite_values.max())
+            reference = low / 2 + high / 2
+            spread = max(abs(high - reference), abs(reference - low))
+            style["reference_scale"] = reference, (spread / 4.5 or abs(reference) / 10 or 1.0)
+        yield values, style
 
 
 class DecimalFormatter(ScalarFormatter):
@@ -216,7 +233,8 @@ def main():
     parser.add_argument("-s", "--save", nargs="?", const=True, type=image_path, metavar="FILE",
                         help="Save the graph instead of displaying it. Omit FILE to choose it in a dialog.")
     args = parser.parse_args()
-    data_file = args.input if args.input is not None else DATA_FILE
+    base = Path(__file__).resolve().parent
+    data_file = args.input if args.input is not None else base / DATA_FILES[0][0]
     output = args.save
     try:
         if data_file is True:
@@ -233,31 +251,45 @@ def main():
         matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
+    window_left = None
     try:
-        labels, data, seconds_per_unit = read_acquisition(data_file, ROW_COUNT if args.input is None else None)
+        if args.input is None:
+            columns = {}
+            offset = 2
+            for filename, row_count, expected in DATA_FILES:
+                labels, data, seconds_per_unit = read_acquisition(base / filename, row_count)
+                if tuple(labels) != expected:
+                    raise ValueError(f"The original channel headers have changed in {filename}.")
+                time = plot_time(data, seconds_per_unit, TIMELINE_START)
+                for column in range(len(labels)):
+                    columns[offset + column] = time, numeric(data.iloc[:, column + 2])
+                offset += len(labels)
+            curves = ((curve, *columns[curve["column"]]) for curve in CURVES)
+        else:
+            labels, data, seconds_per_unit = read_acquisition(data_file)
+            if not labels or data.empty:
+                raise ValueError(f"No channel samples found in {data_file}")
+            time = plot_time(data, seconds_per_unit)
+            if WINDOW_SECONDS is not None:
+                window_left = time.max() - WINDOW_SECONDS / SECONDS_PER_UNIT
+            palette = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+            curves = ((curve, time, values) for values, curve in alternate_curves(labels, data, palette))
     except (OSError, ValueError, ImportError) as exc:
         parser.error(str(exc))
-    if args.input is None and tuple(labels) != ORIGINAL_CHANNELS:
-        parser.error("The original channel headers have changed. Use --input to adapt to the current file.")
-    if not labels or data.empty:
-        parser.error(f"No channel samples found in {data_file}")
-    time = numeric(data.iloc[:, 1]) * seconds_per_unit / SECONDS_PER_UNIT
     figure, axes = plt.subplots(figsize=FIGURE_SIZE, layout="constrained")
     if PLOT_ASPECT_RATIO is not None:
         axes.set_box_aspect(1 / PLOT_ASPECT_RATIO)
     figure.patch.set_facecolor(BACKGROUND)
     axes.set_facecolor(BACKGROUND)
-    if args.input is None:
-        curves = ((numeric(data.iloc[:, curve["column"]]), curve) for curve in CURVES)
-    else:
-        palette = plt.rcParams["axes.prop_cycle"].by_key()["color"]
-        curves = alternate_curves(labels, data, palette)
-    for values, curve in curves:
+    for curve, time, values in curves:
         exponent = curve["exponent"]
         if exponent < -323:
             values = values * 1e308 * 1e16
         elif exponent:
             values = values / 10.0 ** exponent
+        if reference_scale := curve.get("reference_scale"):
+            reference, scale = reference_scale
+            values = (values - reference) / scale
         x, y = plot_coordinates(time, values)
         axes.plot(x, y, label=curve["label"], color=curve["color"],
                   linestyle=curve["linestyle"], marker=curve["marker"],
@@ -270,8 +302,15 @@ def main():
     if args.input is None or not AUTO_RANGE[0]:
         axes.set_xlim(X_LIMITS)
     elif COORDINATE_MODE != "phase" and not LOG_AXES[0]:
-        axes.set_xlim(left=0)
-    if args.input is None or not AUTO_RANGE[1]:
+        axes.set_xlim(left=max(0, window_left) if window_left is not None else 0)
+    elif window_left is not None and window_left > 0:
+        axes.set_xlim(left=window_left)
+    if REFERENCE_MODE:
+        axes.set_ylim(-5, 5)
+        axes.set_yticks(range(-5, 6))
+        axes.tick_params(axis="y", labelleft=False)
+        axes.axhline(0, color=FOREGROUND, linewidth=1.2, zorder=1.5)
+    elif args.input is None or not AUTO_RANGE[1]:
         axes.set_ylim(Y_LIMITS)
     axes.tick_params(colors=FOREGROUND, labelsize=13)
     axes.xaxis.label.set_fontsize(15)
@@ -287,10 +326,11 @@ def main():
         spine.set_color(FOREGROUND)
     for axis, enabled in zip(("x", "y"), GRID_AXES):
         if enabled:
-            axes.grid(True, axis=axis, color=FOREGROUND, alpha=GRID_OPACITY)
+            opacity = max(64 / 255, GRID_OPACITY) if REFERENCE_MODE and axis == "y" else GRID_OPACITY
+            axes.grid(True, axis=axis, color=FOREGROUND, alpha=opacity)
         else:
             axes.grid(False, axis=axis)
-    if axes.lines:
+    if axes.get_legend_handles_labels()[0]:
         axes.legend(loc="upper left", bbox_to_anchor=(0, -0.16), frameon=False,
                     labelcolor=FOREGROUND, ncol=LEGEND_COLUMNS, fontsize=13)
     if output is None:

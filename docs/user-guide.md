@@ -8,13 +8,15 @@ DATAC records measurements from selected instrument channels, displays the lates
 
 1. Connect the instrument to your computer or network. The **34970A** uses RS-232 or GPIB. The **34972A** and **DAQ970A** use USB or LAN.
 2. Open **Device Setup** and click **Detect**.
-3. Highlight the instrument in **Available devices**, then click **Select**. Its channels appear in **Sensors**. Repeat this step to add another instrument.
+3. Highlight one or more instruments in **Available devices**, then press **Enter** or click **Select**. Their channels appear in **Sensors**. Use **Shift** to highlight a range or **Ctrl** (**Cmd** on Mac) to pick individual rows. Press **Delete** or **Backspace** to deselect the highlighted instruments.
+
+Drag the divider between the two panels to adjust their height.
 
 For an RS-232 connection, the settings in DATAC must match the instrument’s front panel. Click **Check settings** after adjusting them. When DATAC offers **Use detected settings**, selecting it copies the detected values into **Device Setup**. USB and LAN instruments have no serial settings to enter.
 
 ## 2. Configure channels in Sensors
 
-Each selected instrument has a collapsible section. You can replace its default alias, such as **Agi. 1**, by typing a name in the field beside the disclosure arrow.
+Each selected instrument has a collapsible section. The default name is the instrument’s serial number, or its VISA address if the serial number is unavailable. Use the field beside the disclosure arrow to choose a unique name.
 
 | Field | What it controls |
 | --- | --- |
@@ -41,9 +43,15 @@ In **Scan and Data**, choose when to start and stop and how often to take a read
 
 Press **▶** to start. The table fills with the checked channels and shows the latest value for each. Press **Pause** to suspend the run and **▶** to resume it. Press **■** to end the run. Stop the acquisition before changing instrument or channel settings.
 
-DATAC writes CSV readings as they arrive, with elapsed time in seconds and a decimal point. It also reads older files that use a decimal comma or record elapsed time in minutes. With XLSX selected, it writes to a temporary CSV journal during the run and creates the workbook when the acquisition ends.
+Each instrument appears in the table before the scan begins. Use the **Play/Pause** and **Stop** buttons in the **Ctrl** column to control it independently. The top-level controls start and control a global acquisition. During a global or individual acquisition, only the controls used to start it are available.
 
-After stopping or reloading a recording, click **Play** to continue in the same file if the scanned sensor settings still match. Choose **No** in the confirmation to start a new file.
+With several instruments selected, DATAC writes one file per instrument. Each file contains that instrument’s configuration and measurements. In **Settings**, the default folder template is `%A%M%d-%h-%m-%s_acquisition` and the default filename template is `%c_data`. The `%c` code inserts the instrument name and DATAC adds the selected format’s extension.
+
+DATAC writes CSV readings as they arrive, with a semicolon between fields, elapsed time in seconds, and a decimal point. Acquisition files use the device header with the `Serial number` column. With XLSX selected, it writes to a temporary CSV journal during the run and creates the workbook when the acquisition ends.
+
+When you click **Play**, DATAC can resume the last acquisition it ran if it contains usable files for all instruments about to scan and the settings still match. Choose **No** in the confirmation to start new files.
+
+To append measurements to files you have opened, choose **File → Continue in loaded files**, then select one instrument or **All loaded instruments**.
 
 ### Configure channel alarms
 
@@ -86,19 +94,23 @@ Open **Graph** to see the series for the scanned channels. Use **Show** to hide 
 
 Select multiple cells in **Marker** or **Linestyle** to apply a dropdown choice to all selected cells in that column. These columns support CSV copy and paste. Delete or Backspace restores the default circle marker or solid line.
 
+Under **Graph → Options → General → Time window**, choose **Manual** and a duration. The axis has room for incoming measurements and shifts by the selected duration when they reach its right edge. Pan or zoom to inspect earlier measurements. **Reset plot view** resumes automatic following.
+
 On the time plot, DATAC adjusts the displayed detail to the view. The overview keeps the minima and maxima of groups of points. Zoom in to see individual readings. During acquisition, automatic axes grow in steps. DATAC records every measurement.
 
 The on-screen graph uses hardware-accelerated OpenGL when available and falls back to CPU rendering.
 
 The toolbar above the plot groups **Reset plot view**, **Expand graph**, **Zoom** and **Curve highlighting**. Enable zoom and drag across the plot to set both axis limits. Press Esc during the drag to cancel the selection. Turn on **Curve highlighting** to highlight a curve and its legend entry when you hover over either. Right-click either to **Isolate curve** or **Show all curves**. The plot's context menu also offers **Show all curves**.
 
-**Scale** in the graph rescales each curve by a power of ten for display. The factor appears in the table and legend. This is separate from the sensor conversion in **Sensors**. A channel name such as `$$\alpha_2$$` displays as formatted math in the graph, its legend and the channel-name columns.
+Under **Graph Y scale**, **Normalized** displays each curve divided by a power of ten, and **Raw values** displays the measured values. **Reference** shows ten vertical divisions around a fixed center line. **Reference Y** sets each curve’s value at the center, and **Scale Y** sets its units per division. Drag a curve vertically with the zoom tool off to change its reference. **Reset plot view** fits each curve’s reference and scale to its data. A channel name such as `$$\alpha_2$$` displays as formatted math in the graph, its legend and the channel-name columns.
 
 Use **Aspect ratio** to set the width-to-height ratio of the plot area in DATAC and in image and Python exports. **Auto** fills the available space. Axis labels and the legend sit outside the plot area.
 
 DATAC draws representative samples when the graph is dense, retaining extrema and data gaps. Zoom in to inspect the individual measurements. This display optimization leaves the acquisition file and exports intact.
 
 In the graph context menu, **Average** calculates a point-by-point average of the visible curves. The average updates when you change which curves are shown or when new measurements arrive.
+
+The image and Python export dialogs open in the acquisition folder by default.
 
 - **Save image** exports the plot as PNG, JPG, PDF or SVG.
 - **Export code** creates a standalone pandas and Matplotlib script. Save the acquisition first so the script can find its data. Run the script with Python to display the plot, add `--save` to choose an image file, or supply an output path. Use `--input` to plot another DATAC acquisition.
@@ -114,7 +126,7 @@ Running the exported script requires pandas and Matplotlib. XLSX input also requ
 ## 5. Save or reopen an acquisition
 
 - **File → Save acquisition file** saves the current instrument and sensor configuration. You can save it before starting a scan. Existing measurements are included when the configuration of the scanned channels still matches. DATAC tells you when it saves the configuration alone.
-- **File → Load acquisition file** reopens a DATAC CSV or XLSX file. If it contains measurements, DATAC restores them in **Scan and Data** and **Graph**. DATAC also checks which saved instruments are available for a new run.
+- **File → Load acquisition file** reopens one or more DATAC CSV or XLSX files. Select multiple files together to restore several instruments. If it contains measurements, DATAC restores them in **Scan and Data** and **Graph**. DATAC also checks which saved instruments are available for a new run.
 
 ## Simulate an acquisition
 

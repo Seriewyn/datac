@@ -238,4 +238,4 @@ Le [guide utilisateur de DATAC](docs/user-guide.fr.md) présente la configuratio
 ## Contributeurs
 
 - Damien THOMAS
-- Elyamine DAHMANA
+- Elyamin DAHMANA

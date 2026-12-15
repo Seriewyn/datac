@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
 
 from acquisition.configuration import ChannelSettings, measurement_ranges
 from acquisition.scaling import parse_scaling
-from instruments.drivers import ChannelSpec, device_class_for_model
+from instruments.drivers import ChannelSpec, IDN, device_class_for_model
 from preferences import decimal_locale, display_decimal, interface_decimal_separator
 from tabs.devicetab import DetectedDevice
 from tabs.math_text import draw_formula_path, formula_path
@@ -521,7 +521,7 @@ class ChannelTable(QTableWidget):
     @staticmethod
     def csv_separator():
         """Return the configured clipboard delimiter."""
-        return QSettings("DATAC", "DATAC").value("clipboard/csv_separator", ",", type=str)
+        return QSettings("DATAC", "DATAC").value("clipboard/csv_separator", ";", type=str)
 
     def copy_cells(self, cells):
         """Copy the selected rectangle as CSV using the displayed decimal separator."""
@@ -595,6 +595,7 @@ class InstrumentChannels(QWidget):
         """Build the instrument heading, channel rows and module status labels."""
         super().__init__(parent)
         self.default_name = default_name
+        self.saved_name = ""
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         header = QWidget()
@@ -834,6 +835,8 @@ class InstrumentChannels(QWidget):
 
 class SensorsTab(QWidget):
     """Coordinate the sections for the selected instruments."""
+    configuration_changed = Signal()
+
     def __init__(self, parent=None):
         """Create the scrollable instrument area and its initial placeholder."""
         super().__init__(parent)
@@ -901,19 +904,39 @@ class SensorsTab(QWidget):
             section.hide()
             section.deleteLater()
 
-        names = {section.default_name for section in self.instrument_sections.values()}
+        names = {name.casefold() for section in self.instrument_sections.values()
+                 for name in (section.default_name, section.saved_name) if name}
         for device in devices:
             if device.resource_name not in self.instrument_sections:
-                manufacturer = "Agilent" if device.model.casefold() == "34970a" else device.manufacturer
-                letters = "".join(char for char in (manufacturer or device.model) if char.isalpha())
-                prefix = (letters[:3] or "Dev").capitalize()
-                number = 1
-                while f"{prefix}. {number}" in names:
-                    number += 1
-                default_name = f"{prefix}. {number}"
-                names.add(default_name)
+                identity = IDN.parse(device.idn)
+                base = identity.serial.strip() if identity.serial_number else device.resource_name
+                if base.casefold() in names:
+                    base = f"{base} · {device.resource_name}"
+                default_name = base
+                suffix = 2
+                while default_name.casefold() in names:
+                    default_name = f"{base} ({suffix})"
+                    suffix += 1
+                names.add(default_name.casefold())
                 section = InstrumentChannels(device, default_name)
                 section.set_alarms_enabled(self.alarms_enabled, self.alarm_email_available)
+                section.name_edit.editingFinished.connect(lambda section=section: self._commit_name(section))
+                section.table.itemChanged.connect(lambda _: self.configuration_changed.emit())
                 self.instrument_sections[device.resource_name] = section
                 self.sections.insertWidget(self.sections.count() - 1, section)
         self.empty.setVisible(not devices)
+
+    def _commit_name(self, section):
+        """Keep instrument names unique when an edit is committed."""
+        name = section.name_edit.text().strip()
+        display_name = name or section.default_name
+        other_names = {(other.saved_name or other.default_name).casefold()
+                       for other in self.instrument_sections.values() if other is not section}
+        if display_name.casefold() in other_names:
+            section.name_edit.setText(section.saved_name)
+            MessageBox.warning(self, tr("Instrument name"), tr(
+                "Instrument name already used: {name}. Choose unique instrument names.", name=display_name,
+            ))
+        else:
+            section.saved_name = name
+            self.configuration_changed.emit()

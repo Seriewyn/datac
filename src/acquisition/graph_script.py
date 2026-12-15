@@ -7,22 +7,24 @@ from pprint import pformat
 from acquisition.configuration import ALARM_STATUS_MARKER, DATA_SECONDS_PER_UNIT, save_text_atomically
 
 
-def write_graph_script(path, acquisition, options):
-    """Generate and atomically save a standalone plot script with a portable data path."""
-    try:
-        data_file = os.path.relpath(acquisition.source, path.parent)
-    except ValueError:
-        # Windows paths on different drives cannot be made relative.
-        data_file = str(acquisition.source)
+def write_graph_script(path, recordings, options, *, timeline_start=None):
+    """Generate a standalone plot script with portable paths to its measurement files."""
+    data_files = []
+    for recording in recordings:
+        try:
+            data_file = os.path.relpath(recording.source, path.parent)
+        except ValueError:
+            # Windows paths on different drives cannot be made relative.
+            data_file = str(recording.source)
+        data_files.append((data_file, recording.source_rows, recording.columns))
     settings = {
         "ALARM_STATUS_MARKER": ALARM_STATUS_MARKER,
         "DATA_SECONDS_PER_UNIT": DATA_SECONDS_PER_UNIT,
-        "ORIGINAL_CHANNELS": tuple(acquisition.columns),
-        "ROW_COUNT": len(acquisition.samples),
+        "DATA_FILES": data_files,
+        "TIMELINE_START": timeline_start.isoformat() if timeline_start is not None else None,
         **options,
     }
-    constants = f"DATA_FILE = Path(__file__).resolve().parent / {data_file!r}\n"
-    constants += "\n".join(f"{key} = {pformat(value, sort_dicts=False)}" for key, value in settings.items())
+    constants = "\n".join(f"{key} = {pformat(value, sort_dicts=False)}" for key, value in settings.items())
     template = Path(__file__).with_name("plot_template.py").read_text(encoding="utf-8")
     source = template.replace("# DATAC_ACQUISITION_SETTINGS", constants, 1)
     save_text_atomically(path, source)

@@ -5,27 +5,32 @@ from dataclasses import dataclass, field
 from io import StringIO
 from math import isfinite
 from pathlib import Path
+import re
 
 from PySide6.QtCore import QIODevice, QSaveFile
 
-from instruments.drivers import Agilent34970A, ChannelSpec, VisaDevice, device_class_for_model
+from instruments.drivers import Agilent34970A, ChannelSpec, IDN, VisaDevice, device_class_for_model
 
 from acquisition.scaling import parse_scaling
 from localization import tr
 
-LEGACY_DEVICE_HEADER = ("Device", "Port", "Baudrate", "Data Bits", "Parity", "Stop bits")
-DEVICE_HEADER = (*LEGACY_DEVICE_HEADER, "Flow control")
-SERIAL_FIELDS = ("baudrate", "data_bits", "parity", "stop_bits", "flow_control")
-POLYNOMIAL_CHANNEL_HEADER = (
-    "Port", "Channel", "Module", "Name", "Scan",
-    "Function", "Range", "Unit", "Scale", "a", "b", "c",
+CSV_SEPARATOR = ";"
+
+
+DEVICE_HEADER = (
+    "Device", "Port", "Baudrate", "Data Bits", "Parity", "Stop bits", "Flow control",
+    "IDN", "Serial number", "Instrument name",
 )
-CHANNEL_HEADER = (*POLYNOMIAL_CHANNEL_HEADER, "Custom formula")
+SERIAL_FIELDS = ("baudrate", "data_bits", "parity", "stop_bits", "flow_control")
+CHANNEL_HEADER = (
+    "Channel", "Module", "Name", "Scan",
+    "Function", "Range", "Unit", "Scale", "a", "b", "c", "Custom formula",
+)
 ALARM_COLUMNS = ("Alarm minimum", "Alarm maximum")
 ALARM_ACTION_COLUMNS = ("Alarm beep", "Alarm email", "Alarm stop")
 ALARM_STATUS_HEADER = "Alarm"
 ALARM_STATUS_MARKER = ("DATAC alarm status columns",)
-LEGACY_CHANNEL_HEADER = (*POLYNOMIAL_CHANNEL_HEADER[:3], "Functions", *POLYNOMIAL_CHANNEL_HEADER[3:])
+CHANNEL_FIELDS = (*CHANNEL_HEADER, *ALARM_COLUMNS, *ALARM_ACTION_COLUMNS)
 CSV_DATA_COLUMNS = ("Date", "Time (s)")
 XLSX_DATA_COLUMNS = ("Date", "Time (min)")
 DATA_SECONDS_PER_UNIT = {
@@ -33,7 +38,6 @@ DATA_SECONDS_PER_UNIT = {
     XLSX_DATA_COLUMNS: 60,
     ("Absolute time", "Relative time (min)"): 60,
 }
-DATA_HEADERS = tuple(DATA_SECONDS_PER_UNIT)
 
 def measurement_ranges(function: str, spec: ChannelSpec | None = None) -> tuple[str, ...]:
     """Return the range choices for the instrument model and plug-in module of a channel."""
@@ -107,40 +111,40 @@ class InstrumentSettings:
     default_name: str = ""
 
 
-def configuration_rows(instruments: list[InstrumentSettings]):
+def configuration_rows(instruments: list[InstrumentSettings], *, export_alarms=False):
     """Yield the portable English configuration section of a DATAC file."""
+    if len(instruments) != 1:
+        raise ValueError(tr("An acquisition file must contain one instrument."))
     yield ("Datac",)
-    yield (*DEVICE_HEADER, "IDN", "Instrument name")
+    yield DEVICE_HEADER
     for device in instruments:
         serial = tuple(device.serial.get(key, "") for key in SERIAL_FIELDS)
-        yield (device.model, device.port, *serial, device.idn, device.name)
+        identity = IDN.parse(device.idn)
+        idn = " ".join(value for value in (identity.manufacturer, identity.model,
+                                           identity.serial, identity.firmware) if value)
+        yield (device.model, device.port, *serial, idn, identity.serial, device.name)
 
     yield ()
     yield ("Channels",)
-    has_custom_formulas = any(ch.custom_formula for device in instruments for ch in device.channels)
-    has_alarms = any(ch.alarm_minimum or ch.alarm_maximum for device in instruments for ch in device.channels)
-    has_actions = any(ch.alarm_beep or ch.alarm_email or ch.alarm_stop
-                      for device in instruments for ch in device.channels)
-    header = CHANNEL_HEADER if has_custom_formulas else POLYNOMIAL_CHANNEL_HEADER
-    yield (*header, *(ALARM_COLUMNS if has_alarms or has_actions else ()),
-           *(ALARM_ACTION_COLUMNS if has_actions else ()))
+    channel_columns = []
     for device in instruments:
         for ch in device.channels:
             ch.validate()
-            yield (
-                device.port, ch.spec.number, ch.spec.module,
+            channel_columns.append((
+                ch.spec.number, ch.spec.module,
                 ch.name, int(ch.scan), ch.function, ch.measurement_range, ch.unit,
-                int(ch.scale), *ch.coefficients,
-                *((ch.custom_formula,) if has_custom_formulas else ()),
-                *((ch.alarm_minimum, ch.alarm_maximum) if has_alarms or has_actions else ()),
-                *((int(ch.alarm_beep), int(ch.alarm_email), int(ch.alarm_stop)) if has_actions else ()),
-            )
+                int(ch.scale), *ch.coefficients, ch.custom_formula,
+                ch.alarm_minimum, ch.alarm_maximum,
+                int(ch.alarm_beep), int(ch.alarm_email), int(ch.alarm_stop),
+            ))
+    yield from zip(CHANNEL_FIELDS, *channel_columns)
+    yield (*ALARM_STATUS_MARKER, int(export_alarms))
 
 
 def write_configuration(filename: str, instruments: list[InstrumentSettings]) -> None:
     """Save the configuration to CSV using an atomic Qt file commit."""
     stream = StringIO(newline="")
-    csv.writer(stream).writerows(configuration_rows(instruments))
+    csv.writer(stream, delimiter=CSV_SEPARATOR).writerows(configuration_rows(instruments))
     save_text_atomically(filename, stream.getvalue())
 
 
@@ -163,19 +167,21 @@ def read_configuration(filename: str) -> tuple[list[InstrumentSettings], bool]:
         return read_configuration_stream(source)
 
 
+def csv_separator(source):
+    """Identify the separator from the fixed DATAC device header."""
+    position = source.tell()
+    source.readline()
+    header = source.readline()
+    source.seek(position)
+    return CSV_SEPARATOR if header.startswith("Device;Port;") else ","
+
+
 def read_configuration_stream(source):
     """Read current and legacy configuration rows from a CSV-compatible stream."""
-    reader = csv.reader(source, strict=True)
+    reader = csv.reader(source, delimiter=csv_separator(source), strict=True)
     if next(reader, None) != ["Datac"]:
         raise ValueError(tr("Expected a Datac configuration file."))
-    header = next(reader, ())
-    fields = tuple(header)
-    has_name = fields[-2:] == ("IDN", "Instrument name")
-    if has_name:
-        fields = fields[:-1]
-    if fields and fields[-1] == "IDN":
-        fields = fields[:-1]
-    if fields not in (LEGACY_DEVICE_HEADER, DEVICE_HEADER):
+    if tuple(next(reader, ())) != DEVICE_HEADER:
         raise ValueError(tr("Invalid device header."))
 
     instruments: dict[str, InstrumentSettings] = {}
@@ -186,53 +192,46 @@ def read_configuration_stream(source):
         if row == ["Channels"]:
             has_channels = True
             break
-        if len(row) != len(header):
+        if len(row) != len(DEVICE_HEADER):
             raise ValueError(tr("Invalid device row at line {line}.", line=reader.line_num))
-        model, port, *settings = row
-        name = settings.pop().strip() if has_name else ""
-        idn = settings.pop() if has_name or header[-1] == "IDN" else ""
+        model, port, *settings, idn, serial_number, name = row
+        if idn:
+            # Recover the structured VISA identity using the separately stored model and serial.
+            match = re.search(rf"(?<!\S){re.escape(model)}(?!\S)", idn, re.IGNORECASE)
+            if match:
+                manufacturer = idn[:match.start()].strip()
+                firmware = idn[match.end():].strip().removeprefix(serial_number).lstrip()
+                idn = ",".join((manufacturer, match.group(), serial_number, firmware))
         if not model or not port or port in instruments:
             raise ValueError(tr("Missing or duplicate device at line {line}.", line=reader.line_num))
         instruments[port] = InstrumentSettings(
             model, port, dict(zip(SERIAL_FIELDS, settings)),
-            idn, name=name,
+            idn, name=name.strip(),
         )
 
     if not instruments:
         raise ValueError(tr("The configuration contains no instruments."))
+    if len(instruments) != 1:
+        raise ValueError(tr("An acquisition file must contain one instrument."))
+    port, instrument = next(iter(instruments.items()))
     if has_channels:
-        channel_header = tuple(next(reader, ()))
-        has_actions = channel_header[-3:] == ALARM_ACTION_COLUMNS
-        base_header = channel_header[:-3] if has_actions else channel_header
-        has_alarms = base_header[-2:] == ALARM_COLUMNS
-        if has_alarms:
-            base_header = base_header[:-2]
-        if base_header not in (CHANNEL_HEADER, POLYNOMIAL_CHANNEL_HEADER, LEGACY_CHANNEL_HEADER):
+        field_rows = [next(reader, []) for _ in CHANNEL_FIELDS]
+        if tuple(row[0] if row else "" for row in field_rows) != CHANNEL_FIELDS:
             raise ValueError(tr("Invalid channel header."))
+        width = len(field_rows[0])
+        if any(len(row) != width for row in field_rows):
+            raise ValueError(tr("Invalid channel row at line {line}.", line=reader.line_num))
         seen: set[tuple[str, int]] = set()
-        for row in reader:
-            if not row:
-                continue
-            if tuple(row[:2]) in DATA_HEADERS or tuple(row) == ALARM_STATUS_MARKER:
-                break
-            if len(row) != len(channel_header):
-                raise ValueError(tr("Invalid channel row at line {line}.", line=reader.line_num))
-            beep, email, stop = row[-3:] if has_actions else ("0", "0", "0")
-            if has_actions:
-                del row[-3:]
+        for column in zip(*(row[1:] for row in field_rows)):
+            (number, module, name, scan, function, measure_range, unit, scale, a, b, c,
+             formula, minimum, maximum, beep, email, stop) = column
             if any(value not in ("0", "1") for value in (beep, email, stop)):
                 raise ValueError(tr("Invalid alarm actions."))
-            minimum, maximum = row[-2:] if has_alarms else ("", "")
-            if has_alarms:
-                del row[-2:]
-            saved_functions = row.pop(3) if base_header == LEGACY_CHANNEL_HEADER else None
-            formula = row.pop() if base_header == CHANNEL_HEADER else ""
-            port, number, module, name, scan, function, measure_range, unit, scale, a, b, c = row
             address = int(number)
-            if (port not in instruments or (port, address) in seen
+            if ((port, address) in seen
                     or scan not in ("0", "1") or scale not in ("0", "1")):
                 raise ValueError(tr("Invalid or duplicate channel at line {line}.", line=reader.line_num))
-            model = instruments[port].model
+            model = instrument.model
             driver = device_class_for_model(model)
             functions = driver.channel_functions(address, module)
             if driver is not VisaDevice:
@@ -241,16 +240,13 @@ def read_configuration_stream(source):
                 if measure_range == "Auto" and function in ("Thermocouple", "Digital Input", "Totalizer"):
                     measure_range = driver.measurement_ranges(function, module)[0]
             if not functions:
-                functions = tuple(saved_functions.split("|")) if saved_functions else (function,)
-                if driver is not VisaDevice and "Temperature" in functions:
-                    functions = tuple("Thermocouple" if choice == "Temperature" else choice
-                                      for choice in functions)
+                functions = (function,)
             settings = ChannelSettings(
                 ChannelSpec(address, functions, module, model),
                 name, scan == "1", function, measure_range, unit, scale == "1", (a, b, c), formula, minimum, maximum, beep == "1", email == "1", stop == "1",
             )
             settings.validate()
-            instruments[port].channels.append(settings)
+            instrument.channels.append(settings)
             seen.add((port, address))
 
     return list(instruments.values()), has_channels

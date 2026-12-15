@@ -238,4 +238,4 @@ See the [DATAC user guide](docs/user-guide.md) for instrument setup, recording, 
 ## Contributors
 
 - Damien THOMAS
-- Elyamine DAHMANA
+- Elyamin DAHMANA

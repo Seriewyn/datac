@@ -10,6 +10,7 @@ from pyvisa import VisaIOError
 from PySide6.QtCore import QEvent, QObject, QSettings, QSize, QThread, Signal, Slot, Qt
 from PySide6.QtGui import QFont, QPalette
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QWidget,
     QVBoxLayout,
     QHBoxLayout,
@@ -25,6 +26,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QSizePolicy,
     QSpacerItem,
+    QSplitter,
 )
 
 # You need these available from your instrument module
@@ -450,6 +452,7 @@ class DeviceTab(QWidget):
         self._worker: Optional[DetectWorker] = None
         self._verification_results = None
         self._verification_error = ""
+        self._detecting = False
 
         # ---- UI Layout ----
         page = QHBoxLayout(self)
@@ -460,7 +463,7 @@ class DeviceTab(QWidget):
         page.addWidget(content, stretch=20)
         page.addStretch(1)
         title = bind_text(QLabel(), "Configure and connect to instruments")
-        root.addWidget(title, alignment=Qt.AlignmentFlag.AlignHCenter)
+        root.addWidget(title, alignment=Qt.AlignmentFlag.AlignLeft)
 
         # Detect row
         detect_row = QHBoxLayout()
@@ -484,8 +487,10 @@ class DeviceTab(QWidget):
 
         self.detected_list = QListWidget()
         self.detected_list.setIconSize(QSize(22, 22))
+        self.detected_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.detected_list.installEventFilter(self)
         soften_table_selection(self.detected_list)
-        self.detected_list.currentItemChanged.connect(self._on_detected_selection_changed)
+        self.detected_list.itemSelectionChanged.connect(self._update_selection_actions)
         detected_layout.addWidget(self.detected_list)
 
         action_row = QHBoxLayout()
@@ -501,8 +506,6 @@ class DeviceTab(QWidget):
 
         action_row.addItem(QSpacerItem(20, 20, QSizePolicy.Expanding, QSizePolicy.Minimum))
         detected_layout.addLayout(action_row)
-
-        root.addWidget(detected_box, stretch=1)
 
         # Selected devices group (scrollable)
         selected_box = bind_text(QGroupBox(), "Configuration of selected devices", "setTitle")
@@ -520,7 +523,13 @@ class DeviceTab(QWidget):
         self.selected_scroll.setWidget(self.selected_container)
         selected_layout.addWidget(self.selected_scroll)
 
-        root.addWidget(selected_box, stretch=3)
+        self.device_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.device_splitter.setChildrenCollapsible(False)
+        self.device_splitter.setHandleWidth(7)
+        self.device_splitter.addWidget(detected_box)
+        self.device_splitter.addWidget(selected_box)
+        self.device_splitter.setSizes([300, 500])
+        root.addWidget(self.device_splitter, stretch=1)
 
         self._show_no_devices_placeholder()
 
@@ -590,22 +599,10 @@ class DeviceTab(QWidget):
 
     def _set_detecting(self, detecting: bool) -> None:
         """Update progress and selection controls while discovery is running."""
+        self._detecting = detecting
         self.detect_button.setEnabled(not detecting)
         self.busy.setVisible(detecting)
-
-        cur = self.detected_list.currentItem()
-        has_real = cur is not None and cur.data(Qt.UserRole) is not None
-
-        # enabled/disabled also depends on recognized device
-        if not detecting and has_real:
-            res = cur.data(Qt.UserRole)
-            dev = self._find_detected(res)
-            recognized = bool(dev and dev.recognized)
-        else:
-            recognized = False
-
-        self.select_button.setEnabled((not detecting) and has_real and recognized)
-        self.deselect_button.setEnabled((not detecting) and has_real)
+        self._update_selection_actions()
 
     def _show_no_devices_placeholder(self) -> None:
         """Show the empty discovery result and disable selection buttons."""
@@ -783,9 +780,7 @@ class DeviceTab(QWidget):
             self._add_selected_device(device, config)
         for device in other_devices:
             self._append_detected(device)
-        self._refresh_detected_states()
-        self._on_detected_selection_changed(self.detected_list.currentItem(), None)
-        self.selection_changed.emit(list(self._selected.values()))
+        self._publish_selection()
 
     def _clear_selection(self) -> None:
         """Remove all selected cards and notify the sensor tab."""
@@ -863,56 +858,50 @@ class DeviceTab(QWidget):
         if not self._detected:
             self._show_no_devices_placeholder()
 
+    def eventFilter(self, watched, event):
+        if (watched is self.detected_list and event.type() == QEvent.Type.KeyPress
+                and event.modifiers() in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier)):
+            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                self.select_detected_device()
+                return True
+            if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+                self.deselect_detected_device()
+                return True
+        return super().eventFilter(watched, event)
+
+    def _highlighted_devices(self):
+        """Return the highlighted instruments in list order."""
+        items = sorted(self.detected_list.selectedItems(), key=self.detected_list.row)
+        resources = [item.data(Qt.UserRole) for item in items]
+        return [device for resource in resources if (device := self._find_detected(resource)) is not None]
+
     @Slot()
-    def _on_detected_selection_changed(self, current, previous) -> None:
-        """Enable Select or Deselect based on the highlighted instrument."""
-        if current is None or current.data(Qt.UserRole) is None or self.busy.isVisible():
-            self.select_button.setEnabled(False)
-            self.deselect_button.setEnabled(False)
-            return
+    def _update_selection_actions(self):
+        """Enable each action when at least one highlighted instrument supports it."""
+        devices = self._highlighted_devices()
+        self.select_button.setEnabled(not self._detecting and any(
+            device.recognized and device.resource_name not in self._selected for device in devices
+        ))
+        self.deselect_button.setEnabled(not self._detecting and any(
+            device.resource_name in self._selected for device in devices
+        ))
 
-        res = current.data(Qt.UserRole)
-        dev = self._find_detected(res)
-        if dev is None:
-            self.select_button.setEnabled(False)
-            self.deselect_button.setEnabled(False)
-            return
-
-        # Select only if recognized and not already selected
-        self.select_button.setEnabled(dev.recognized and (res not in self._selected))
-        self.deselect_button.setEnabled(res in self._selected)
+    def _publish_selection(self):
+        self._refresh_detected_states()
+        self._update_selection_actions()
+        self.selection_changed.emit(list(self._selected.values()))
 
     @Slot()
     def select_detected_device(self) -> None:
-        """Add a supported instrument to the current device and sensor selection."""
-        item = self.detected_list.currentItem()
-        if item is None:
+        """Add highlighted supported instruments in a single selection update."""
+        if self._detecting:
             return
-        res = item.data(Qt.UserRole)
-        if res is None:
-            return
-
-        dev = self._find_detected(res)
-        if dev is None:
-            return
-
-        # Reject unrecognized devices
-        if not dev.recognized:
-            MessageBox.warning(
-                self,
-                tr("Device not recognized"),
-                tr("This device is not recognized (no class/UI schema).\n"
-                "Selection is not possible."),
-            )
-            return
-
-        if res in self._selected:
-            return
-
-        self._add_selected_device(dev, self._configs.get(res))
-        self.selection_changed.emit(list(self._selected.values()))
-        self._refresh_detected_states()
-        self._on_detected_selection_changed(self.detected_list.currentItem(), None)
+        devices = [device for device in self._highlighted_devices()
+                   if device.recognized and device.resource_name not in self._selected]
+        for device in devices:
+            self._add_selected_device(device, self._configs.get(device.resource_name))
+        if devices:
+            self._publish_selection()
 
     def _add_selected_device(self, device: DetectedDevice, config: Optional[dict]) -> None:
         """Store the selected device, create its card and capture the card settings."""
@@ -932,24 +921,17 @@ class DeviceTab(QWidget):
 
     @Slot()
     def deselect_detected_device(self) -> None:
-        """Remove the highlighted instrument and notify the sensor tab."""
-        item = self.detected_list.currentItem()
-        if item is None:
+        """Remove the highlighted instruments from the configured selection."""
+        if self._detecting:
             return
-        res = item.data(Qt.UserRole)
-        if res is None:
-            return
-
-        if res not in self._selected:
-            return
-
-        self._selected.pop(res, None)
-        self._configs.pop(res, None)
-        self._remove_selected_widget(res)
-        self.selection_changed.emit(list(self._selected.values()))
-
-        self._refresh_detected_states()
-        self._on_detected_selection_changed(self.detected_list.currentItem(), None)
+        resources = [device.resource_name for device in self._highlighted_devices()
+                     if device.resource_name in self._selected]
+        for resource in resources:
+            self._selected.pop(resource)
+            self._configs.pop(resource, None)
+            self._remove_selected_widget(resource)
+        if resources:
+            self._publish_selection()
 
     @Slot(str, dict)
     def _on_device_config_changed(self, resource_name: str, cfg: Dict[str, Any]) -> None:

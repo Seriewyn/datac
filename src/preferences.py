@@ -12,6 +12,14 @@ FONT_SIZE_KEY = "interface/font_size"
 MIN_FONT_SIZE = 12
 MAX_FONT_SIZE = 22
 DEFAULT_FONT_SIZE = 15
+GRAPH_SCALE_MODE_KEY = "graph/scale_mode"
+GRAPH_SCALE_MODES = (("Normalized", "normalized"), ("Raw values", "raw"), ("Reference", "reference"))
+
+
+def graph_scale_mode(settings: QSettings) -> str:
+    default = "normalized" if settings.value("graph/scale", True, type=bool) else "raw"
+    mode = settings.value(GRAPH_SCALE_MODE_KEY, default, type=str)
+    return mode if mode in dict(GRAPH_SCALE_MODES).values() else default
 
 
 def interface_font_size(settings: QSettings) -> int:

@@ -8,13 +8,15 @@ DATAC enregistre les mesures des voies sélectionnées, affiche les dernières v
 
 1. Raccordez l’instrument à l’ordinateur ou au réseau. La **34970A** utilise une liaison RS-232 ou GPIB. Les **34972A** et **DAQ970A** utilisent l’USB ou le réseau local.
 2. Ouvrez l’onglet **Instruments** et cliquez sur **Détecter**.
-3. Choisissez l’instrument dans **Instruments disponibles**, puis cliquez sur **Sélectionner**. Ses voies apparaissent dans **Capteurs**. Répétez cette étape pour ajouter un autre instrument.
+3. Mettez en surbrillance un ou plusieurs instruments dans **Instruments disponibles**, puis appuyez sur **Entrée** ou cliquez sur **Sélectionner**. Leurs voies apparaissent dans **Capteurs**. Utilisez **Maj** pour sélectionner une plage ou **Ctrl** (**Cmd** sur Mac) pour choisir des lignes individuellement. Appuyez sur **Suppr** ou **Retour arrière** pour désélectionner les instruments en surbrillance.
+
+Faites glisser la séparation entre les deux zones pour ajuster leur hauteur.
 
 Pour une liaison RS-232, les paramètres de DATAC doivent correspondre à ceux de la face avant de l’instrument. Après modification, cliquez sur **Vérifier les paramètres**. Si DATAC propose **Utiliser les paramètres détectés**, cette action copie les valeurs détectées dans l’onglet **Instruments**. Les connexions USB et réseau ne demandent aucun réglage série.
 
 ## 2. Configurer les voies dans Capteurs
 
-Chaque instrument sélectionné dispose d’une section repliable. Pour remplacer son nom par défaut, par exemple **Agi. 1**, saisissez le nom voulu à côté de la flèche.
+Chaque instrument sélectionné dispose d’une section repliable. Le nom par défaut est son numéro de série ou, à défaut, son adresse VISA. Saisissez un nom unique dans le champ à côté de la flèche pour le modifier.
 
 | Champ | Rôle |
 | --- | --- |
@@ -41,9 +43,15 @@ Dans **Acquisition et données**, choisissez quand commencer, quand terminer et 
 
 Cliquez sur **▶** pour commencer. Le tableau affiche la dernière valeur de chaque voie sélectionnée. Cliquez sur **Pause** pour suspendre l’acquisition, sur **▶** pour la reprendre et sur **■** pour la terminer. Arrêtez l’acquisition avant de modifier les instruments ou les réglages des voies.
 
-DATAC écrit les mesures CSV à mesure qu’elles arrivent. Le temps écoulé est exprimé en secondes et le séparateur décimal est le point. Les anciens fichiers à virgule décimale ou dont le temps est exprimé en minutes restent lisibles. Au format XLSX, DATAC écrit les mesures dans un journal CSV temporaire puis crée le classeur à la fin de l’acquisition.
+Chaque centrale apparaît dans le tableau avant le début du balayage. Les boutons **Lecture/Pause** et **Arrêt** dans la colonne **Ctrl** la pilotent indépendamment. Les commandes du haut démarrent et pilotent une acquisition globale. Pendant une acquisition, seules les commandes utilisées pour la lancer restent disponibles.
 
-Après l’arrêt ou le rechargement d’un enregistrement, cliquez sur **▶**. Si les réglages des voies acquises correspondent toujours, DATAC propose de poursuivre dans le même fichier. Sélectionnez **Non** pour créer un nouveau fichier.
+Lorsque plusieurs centrales sont sélectionnées, DATAC écrit un fichier par centrale avec sa configuration et ses mesures. Dans **Paramètres**, le modèle de dossier par défaut est `%A%M%d-%h-%m-%s_acquisition` et le modèle de fichier est `%c_data`. Le code `%c` insère le nom de la centrale et DATAC ajoute l’extension du format sélectionné.
+
+DATAC écrit les mesures CSV à mesure qu’elles arrivent, avec un point-virgule entre les champs. Le temps écoulé est exprimé en secondes et le séparateur décimal est le point. L’en-tête des instruments dans les fichiers d’acquisition contient la colonne `Serial number`. Au format XLSX, DATAC écrit les mesures dans un journal CSV temporaire puis crée le classeur à la fin de l’acquisition.
+
+Lorsque vous cliquez sur **▶**, DATAC peut reprendre la dernière acquisition effectuée si elle contient des fichiers utilisables pour toutes les centrales qui vont balayer et si les réglages correspondent. Sélectionnez **Non** dans la confirmation pour créer de nouveaux fichiers.
+
+Pour ajouter des mesures aux fichiers ouverts, choisissez **Fichier → Continuer dans les fichiers chargés**, puis une centrale ou **Toutes les centrales chargées**.
 
 ### Configurer les alarmes par voie
 
@@ -86,19 +94,23 @@ Dans **Graphique**, les courbes correspondent aux voies balayées. La colonne **
 
 Sélectionnez plusieurs cellules de la colonne **Marqueur** ou **Style de trait** pour leur appliquer le même choix. Ces colonnes acceptent le copier-coller CSV. Suppr ou Retour arrière rétablit le marqueur rond ou le trait continu.
 
+Dans **Graphique → Options → Général → Fenêtre temporelle**, choisissez **Manuel** et une durée. L’axe garde de la place pour les nouvelles mesures et se décale de la durée choisie quand elles atteignent son bord droit. Déplacez la vue ou zoomez pour consulter les mesures précédentes. **Réinitialiser la vue du graphique** rétablit le suivi automatique.
+
 Sur le graphique temporel, DATAC adapte le détail à la vue. La vue d’ensemble conserve les minima et maxima par groupes de points. Zoomez pour retrouver les mesures individuelles. Pendant l’acquisition, les axes en mode automatique s’agrandissent par paliers. DATAC enregistre toutes les mesures.
 
 À l’écran, le graphique utilise l’accélération OpenGL lorsqu’elle est disponible. Sinon, le processeur assure le rendu.
 
 La barre d’outils permet de **Réinitialiser la vue du graphique**, d’**Agrandir le graphique**, de **Zoomer** et d’activer la **Surbrillance des courbes**. Pour zoomer, sélectionnez un rectangle à la souris. Appuyez sur Échap pendant le glisser pour annuler. Si la surbrillance est activée, survolez une courbe ou son entrée de légende pour les faire ressortir. Faites un clic droit sur l’une ou l’autre pour **Isoler cette courbe** ou **Afficher toutes les courbes**. Cette dernière option est aussi disponible via un clic droit sur le graphique.
 
-Dans le graphique, **Échelle** ajuste l’affichage de chaque courbe par une puissance de dix. Le facteur apparaît dans le tableau et dans la légende. La conversion des mesures se règle dans **Capteurs**. Un nom de voie tel que `$$\alpha_2$$` s’affiche en notation mathématique dans le graphique, la légende et les colonnes de nom de voie.
+Dans **Échelle Y du graphe**, le mode **Normalisée** divise chaque courbe par une puissance de dix et **Valeurs brutes** affiche les valeurs mesurées. Le mode **Référence** affiche dix divisions verticales autour d’une ligne centrale fixe. **Référence Y** fixe la valeur au centre de chaque courbe et **Échelle Y** donne sa valeur par division. Faites glisser une courbe verticalement avec l’outil de zoom désactivé pour modifier sa référence. **Réinitialiser la vue du graphique** recalcule la référence et l’échelle de chaque courbe à partir des mesures. Un nom de voie tel que `$$\alpha_2$$` s’affiche en notation mathématique dans le graphique, la légende et les colonnes de nom de voie.
 
 Utilisez **Rapport d’aspect** pour régler le rapport largeur sur hauteur de la zone de tracé, à l’écran et dans les exports d’image et de code Python. **Auto** utilise tout l’espace disponible. Les titres des axes et la légende se trouvent en dehors de cette zone.
 
 Si les points sont nombreux, DATAC affiche un échantillon représentatif qui conserve les extrêmes et les interruptions des courbes. Zoomez pour inspecter les mesures individuelles. Cette optimisation concerne uniquement le rendu à l’écran.
 
 Dans le menu contextuel, **Moyenne** calcule point par point la moyenne des courbes visibles. Elle est recalculée quand vous changez la visibilité des courbes ou que de nouvelles mesures arrivent.
+
+Les dialogues d’export d’image et de code Python s’ouvrent par défaut dans le dossier de l’acquisition.
 
 - **Enregistrer l’image** exporte le graphique en PNG, JPG, PDF ou SVG.
 - **Exporter le code** crée un script autonome qui utilise pandas et Matplotlib. Enregistrez d’abord l’acquisition afin que le script puisse trouver ses données. Lancez le script avec Python pour afficher le graphique. Ajoutez `--save` pour choisir un fichier image, ou précisez directement son chemin. Utilisez `--input` pour tracer une autre acquisition DATAC.
@@ -114,7 +126,7 @@ Le script exporté nécessite pandas et Matplotlib. La lecture au format XLSX n�
 ## 5. Enregistrer ou rouvrir une acquisition
 
 - **Fichier → Enregistrer le fichier d’acquisition** sauvegarde la configuration des instruments et des capteurs. Vous pouvez l’utiliser avant de commencer un balayage. Les mesures déjà enregistrées sont incluses si la configuration des voies acquises correspond toujours. DATAC indique quand seule la configuration a été enregistrée.
-- **Fichier → Charger un fichier d’acquisition** rouvre un fichier DATAC CSV ou XLSX. S’il contient des mesures, elles sont restaurées dans **Acquisition et données** et **Graphique**. DATAC vérifie aussi quels instruments du fichier sont disponibles pour une nouvelle acquisition.
+- **Fichier → Charger un fichier d’acquisition** rouvre un ou plusieurs fichiers DATAC CSV ou XLSX. Sélectionnez plusieurs fichiers à la fois pour restaurer plusieurs centrales. S’il contient des mesures, elles sont restaurées dans **Acquisition et données** et **Graphique**. DATAC vérifie aussi quels instruments du fichier sont disponibles pour une nouvelle acquisition.
 
 ## Simuler une acquisition
 

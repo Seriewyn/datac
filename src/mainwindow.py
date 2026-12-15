@@ -3,7 +3,7 @@ from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
 import sys
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, QTimer
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -11,7 +11,9 @@ from PySide6.QtWidgets import (
 )
 
 from acquisition.files import (
-    acquisition_filename, acquisition_snapshot, acquisition_template, read_acquisition, write_acquisition_copy,
+    CSV_SEPARATOR, acquisition_filename, acquisition_snapshot, acquisition_template, instrument_display_name,
+    migrate_multi_templates, multi_acquisition_paths,
+    read_acquisitions, validate_instrument_names, write_acquisition_copy,
 )
 from ui.appearance import apply_theme
 from ui.detachable_tabs import DetachableTabs
@@ -39,6 +41,7 @@ class MainWindow(QMainWindow):
         """Create the application layout and connect device, sensor and acquisition signals."""
         super().__init__()
         self.settings = QSettings("DATAC", "DATAC")
+        migrate_multi_templates(self.settings)
         configure_language(QApplication.instance(), self.settings.value("interface/language", "en", type=str))
         apply_theme(QApplication.instance(), self.settings.value("interface/theme", "auto", type=str))
         self._apply_interface_font()
@@ -62,6 +65,10 @@ class MainWindow(QMainWindow):
         self.device_tab.serial_check_requested.connect(self.check_serial_settings)
         self.data_tab = DataTab(self.configured_instruments, self, simulate=simulate)
         self.data_tab.is_port_present = self.device_tab.is_port_present
+        self.device_tab.selection_changed.connect(self.data_tab.refresh_configuration)
+        self.configuration_refresh = QTimer(self, singleShot=True)
+        self.configuration_refresh.timeout.connect(self.data_tab.refresh_configuration)
+        self.sensors_tab.configuration_changed.connect(self.configuration_refresh.start)
         self.data_tab.presence_checked.connect(self.device_tab.set_presence)
         self.data_tab.detected_serial_settings_accepted.connect(self.device_tab.apply_detected_serial_settings)
         self._apply_alarm_preferences()
@@ -85,6 +92,9 @@ class MainWindow(QMainWindow):
         save.setShortcut(QKeySequence.StandardKey.Save)
         self.load_action = bind_text(file_menu.addAction("", self.load_acquisition), "Load acquisition file")
         self.load_action.setShortcut(QKeySequence.StandardKey.Open)
+        self.loaded_resume_menu = bind_text(file_menu.addMenu(""), "Continue in loaded files", "setTitle")
+        self.loaded_resume_menu.setEnabled(False)
+        self.loaded_resume_menu.aboutToShow.connect(self._populate_loaded_resume_menu)
         if sys.platform == "darwin":
             # Qt moves these entries from the File menu into the native application menu.
             for label, callback, role in (
@@ -119,6 +129,7 @@ class MainWindow(QMainWindow):
             self.data_tab.update_decimal_format()
             self._apply_alarm_preferences()
             self.graph_tab.update_graph_language()
+            self.graph_tab.update_scale_preference()
 
     def _apply_alarm_preferences(self):
         enabled = self.settings.value(ALARMS_ENABLED_KEY, False, type=bool)
@@ -159,7 +170,7 @@ class MainWindow(QMainWindow):
             f"<h3>DATAC</h3><p>Version {APPLICATION_VERSION}</p>"
             f"<p><strong>{tr('Contributors')}</strong></p>"
             '<p style="margin-left: 16px; margin-top: 0">'
-            "Damien THOMAS<br>Elyamine DAHMANA</p>",
+            "Damien THOMAS<br>Elyamin DAHMANA</p>",
         )
 
     def set_configuration_tabs_enabled(self, enabled: bool) -> None:
@@ -182,6 +193,20 @@ class MainWindow(QMainWindow):
         self.tabs.set_page_enabled(self.device_tab, not active)
         self.sensors_tab.set_acquisition_active(active)
         self.load_action.setEnabled(not active)
+        self.loaded_resume_menu.setEnabled(not active and bool(self.data_tab.loaded_recordings))
+        if not active and self.close_after_acquisition:
+            self._finish_close()
+
+    def _populate_loaded_resume_menu(self):
+        menu = self.loaded_resume_menu
+        menu.clear()
+        recordings = self.data_tab.loaded_recordings
+        if len(recordings) > 1:
+            menu.addAction(tr("All loaded instruments"), lambda: self.data_tab.resume_loaded_acquisition())
+            menu.addSeparator()
+        for port, recording in recordings.items():
+            action = menu.addAction(instrument_display_name(recording.instruments[0]).replace("&", "&&"))
+            action.triggered.connect(lambda checked=False, port=port: self.data_tab.resume_loaded_acquisition(port))
 
     def closeEvent(self, event):
         """Confirm shutdown when required and let background tasks finish before closing."""
@@ -193,18 +218,16 @@ class MainWindow(QMainWindow):
             event.ignore()
             if self.close_after_acquisition:
                 return
-            self.close_after_acquisition = True
             if not confirm_yes_no(
                 self, tr("Acquisition running"),
                 tr("An acquisition is running. Stop it and close Datac?"),
             ):
-                self.close_after_acquisition = False
                 return
+            self.close_after_acquisition = True
             self.tabs.attach_all()
             if self.data_tab.worker is None:
                 event.accept()
             else:
-                self.data_tab.worker.finished.connect(self._finish_close)
                 self.data_tab.stop_acquisition()
                 self.hide()
             return
@@ -225,6 +248,15 @@ class MainWindow(QMainWindow):
         if not self.device_tab.instrument_settings():
             MessageBox.warning(self, tr("No device selected"), tr("Select at least one instrument."))
             return False
+
+        try:
+            instruments = self.configured_instruments()
+            validate_instrument_names(instruments)
+        except ValueError as exc:
+            MessageBox.warning(self, tr("Save failed"), str(exc))
+            return False
+        if len(instruments) > 1:
+            return self._save_multiple_acquisitions()
 
         filters = {tr("CSV Files (*.csv)"): ".csv", tr("Excel Files (*.xlsx)"): ".xlsx"}
         file_format = self.settings.value("acquisition/format", "csv", type=str)
@@ -256,8 +288,11 @@ class MainWindow(QMainWindow):
         if replace_existing and not confirm_file_replacement(self, path):
             return False
         # Read the controls after the dialog so any active sensor editor has committed its value.
-        recorded = self.data_tab.acquisition
-        acquisition = acquisition_snapshot(self.configured_instruments(), recorded)
+        instruments = self.configured_instruments()
+        if len(instruments) != 1:
+            return False
+        recorded = self.data_tab.recordings.get(instruments[0].port)
+        acquisition = acquisition_snapshot(instruments, recorded)
         acquisition.export_alarms = (self.settings.value(ALARMS_ENABLED_KEY, False, type=bool)
                                      and self.settings.value(EXPORT_ALARMS_KEY, False, type=bool))
         try:
@@ -269,8 +304,10 @@ class MainWindow(QMainWindow):
         if recorded is not None:
             if acquisition.columns is not None and worker is None:
                 recorded.export_alarms = acquisition.export_alarms
+                recorded.delimiter = CSV_SEPARATOR
                 xlsx = path.suffix.casefold() == ".xlsx"
                 recorded.set_source(path, seconds_per_unit=60 if xlsx else 1)
+                self.data_tab.acquisition = recorded
             elif recorded.source is not None and recorded.source.resolve() == path.resolve():
                 recorded.source = None
                 recorded.source_rows = 0
@@ -285,8 +322,44 @@ class MainWindow(QMainWindow):
         MessageBox.information(self, tr("Saved"), message)
         return True
 
+    def _save_multiple_acquisitions(self):
+        directory, _ = choose_file(
+            self, tr("Choose folder…"),
+            dialog_directory(self.settings, SAVE_DIRECTORY, LEGACY_DIRECTORY), directory=True,
+        )
+        if not directory:
+            return False
+        instruments = self.configured_instruments()
+        try:
+            validate_instrument_names(instruments)
+            file_format = self.settings.value("acquisition/format", "csv", type=str)
+            paths = multi_acquisition_paths(self.settings, Path(directory), file_format, datetime.now(), instruments)
+            export_alarms = (self.settings.value(ALARMS_ENABLED_KEY, False, type=bool)
+                             and self.settings.value(EXPORT_ALARMS_KEY, False, type=bool))
+            saved_recordings = []
+            for instrument in instruments:
+                recording = self.data_tab.recordings.get(instrument.port)
+                acquisition = acquisition_snapshot([instrument], recording)
+                instrument.name = instrument.name or instrument.default_name
+                acquisition.export_alarms = export_alarms
+                path = paths[instrument.port]
+                write_acquisition_copy(path, acquisition, replace_existing=False)
+                if acquisition.columns is not None and instrument.port not in self.data_tab.workers:
+                    saved_recordings.append((recording, path))
+            for recording, path in saved_recordings:
+                recording.export_alarms = export_alarms
+                recording.delimiter = CSV_SEPARATOR
+                recording.set_source(path, seconds_per_unit=60 if file_format == "xlsx" else 1)
+        except (OSError, ValueError, csv.Error) as exc:
+            MessageBox.critical(self, tr("Save failed"), str(exc))
+            return False
+        folder = next(iter(paths.values())).parent
+        self.settings.setValue(SAVE_DIRECTORY, str(Path(directory).absolute()))
+        MessageBox.information(self, tr("Saved"), tr("Acquisition files saved to:\n{folder}", folder=folder))
+        return True
+
     def load_acquisition(self):
-        """Read a DATAC file and verify its instruments before applying it."""
+        """Read the selected DATAC files and verify their instruments before applying them."""
         if self.data_tab.worker is not None:
             MessageBox.information(self, tr("Acquisition stopping"),
                                     tr("Wait for the acquisition to stop before loading a file."))
@@ -295,24 +368,28 @@ class MainWindow(QMainWindow):
             MessageBox.information(self, tr("Detection running"), tr("Wait for detection to finish before loading."))
             return
 
-        filename, _ = choose_file(
+        filenames, _ = choose_file(
             self, tr("Load acquisition file"),
             dialog_directory(self.settings, LOAD_DIRECTORY, LEGACY_DIRECTORY),
-            tr("Acquisition files (*.csv *.xlsx)"),
+            tr("Acquisition files (*.csv *.xlsx)"), multiple=True,
         )
-        if not filename:
+        if not filenames:
             return
         try:
-            acquisition = read_acquisition(filename)
-            instruments = deepcopy(acquisition.instruments)
-            self.device_tab.prepare_configuration(instruments, acquisition.has_channels)
+            acquisitions = read_acquisitions(filenames)
+            instruments = deepcopy([instrument for acquisition in acquisitions for instrument in acquisition.instruments])
+            has_channels = any(acquisition.has_channels for acquisition in acquisitions)
+            for instrument in instruments:
+                if not instrument.name and instrument.default_name:
+                    instrument.name = instrument.default_name
+            self.device_tab.prepare_configuration(instruments, has_channels)
         except (OSError, ValueError, csv.Error) as exc:
             MessageBox.critical(self, tr("Load failed"), str(exc))
             return
 
-        remember_dialog_directory(self.settings, LOAD_DIRECTORY, filename)
-        self.pending_acquisition = acquisition
-        self.check_configuration(instruments, acquisition.has_channels)
+        remember_dialog_directory(self.settings, LOAD_DIRECTORY, filenames[0])
+        self.pending_acquisition = acquisitions
+        self.check_configuration(instruments, has_channels)
 
     def recheck_configuration(self):
         """Verify which of the currently configured instruments are still reachable."""
@@ -339,13 +416,14 @@ class MainWindow(QMainWindow):
         self.checking_serial_settings = serial_check
         self.set_configuration_tabs_enabled(False)
         self.load_action.setEnabled(False)
+        self.loaded_resume_menu.setEnabled(False)
         self.device_tab.setEnabled(False)
         self.device_tab.check_configuration(instruments, serial_check=serial_check)
 
     def finish_configuration_check(self, detected, error):
         """Apply the verified configuration and report unavailable devices or serial mismatches."""
         instruments, has_channels = self.pending_configuration
-        acquisition = self.pending_acquisition
+        acquisitions = self.pending_acquisition
         self.pending_acquisition = None
         if self.close_after_verification:
             self.pending_configuration = None
@@ -385,22 +463,34 @@ class MainWindow(QMainWindow):
             or channel.alarm_email or channel.alarm_stop
             for instrument in instruments for channel in instrument.channels
         )
-        if has_alarms or (acquisition is not None and acquisition.export_alarms):
+        export_alarms = any(item.export_alarms for item in acquisitions or ())
+        if has_alarms or export_alarms:
             self.settings.setValue(ALARMS_ENABLED_KEY, True)
-            if acquisition is not None and acquisition.columns is not None:
-                self.settings.setValue(EXPORT_ALARMS_KEY, acquisition.export_alarms)
+            if any(item.columns is not None for item in acquisitions or ()):
+                self.settings.setValue(EXPORT_ALARMS_KEY, export_alarms)
             self._apply_alarm_preferences()
         devices = self.device_tab.prepare_configuration(instruments, has_channels, detected)
         self.device_tab.apply_configuration(devices, detected)
         for instrument in instruments:
             section = self.sensors_tab.instrument_sections[instrument.port]
             section.apply_channel_settings(instrument.channels)
+            section.saved_name = instrument.name
             section.name_edit.setText(instrument.name)
-        if acquisition is not None:
-            for original, configured in zip(acquisition.instruments, instruments):
+        if acquisitions is not None:
+            originals = (instrument for acquisition in acquisitions for instrument in acquisition.instruments)
+            for original, configured in zip(originals, instruments):
+                original.name = configured.name
                 if not original.default_name:
                     original.default_name = self.sensors_tab.instrument_sections[configured.port].default_name
-            self.data_tab.load_acquisition(acquisition)
+                if original.port != configured.port:
+                    original.port = configured.port
+                    # A different VISA address requires a new recording with updated headers.
+                    for acquisition in acquisitions:
+                        if any(item is original for item in acquisition.instruments):
+                            acquisition.source_stamp = None
+            self.data_tab.load_acquisition(acquisitions, self.configured_instruments())
+        else:
+            self.data_tab.refresh_configuration()
         self._restore_configuration_controls()
         if self.close_after_verification:
             self.close()
@@ -442,6 +532,7 @@ class MainWindow(QMainWindow):
         """Restore the controls disabled during instrument verification."""
         self.set_configuration_tabs_enabled(True)
         self.load_action.setEnabled(True)
+        self.loaded_resume_menu.setEnabled(bool(self.data_tab.loaded_recordings))
         self.device_tab.setEnabled(True)
         self.pending_configuration = None
 
