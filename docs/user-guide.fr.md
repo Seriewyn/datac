@@ -49,9 +49,11 @@ Lorsque plusieurs centrales sont sélectionnées, DATAC écrit un fichier par ce
 
 DATAC écrit les mesures CSV à mesure qu’elles arrivent, avec un point-virgule entre les champs. Le temps écoulé est exprimé en secondes et le séparateur décimal est le point. L’en-tête des instruments dans les fichiers d’acquisition contient la colonne `Serial number`. Au format XLSX, DATAC écrit les mesures dans un journal CSV temporaire puis crée le classeur à la fin de l’acquisition.
 
+Activez **Paramètres → Horodater chaque capteur** pour écrire une colonne **Date** avant les mesures de chaque capteur dans les nouvelles acquisitions CSV et XLSX. Une colonne **Alarme** peut suivre chaque mesure. Le graphique place chaque point à l’heure de lecture de sa voie.
+
 Lorsque vous cliquez sur **▶**, DATAC peut reprendre la dernière acquisition effectuée si elle contient des fichiers utilisables pour toutes les centrales qui vont balayer et si les réglages correspondent. Sélectionnez **Non** dans la confirmation pour créer de nouveaux fichiers.
 
-Pour ajouter des mesures aux fichiers ouverts, choisissez **Fichier → Continuer dans les fichiers chargés**, puis une centrale ou **Toutes les centrales chargées**.
+Modifier l’horodatage par capteur ou l’inclusion des colonnes d’alarme démarre un nouveau fichier.
 
 ### Configurer les alarmes par voie
 
@@ -60,7 +62,7 @@ Pour ajouter des mesures aux fichiers ouverts, choisissez **Fichier → Continue
 3. Choisissez une ou plusieurs actions pour cette voie parmi **Bip**, **E-mail** et **Arrêt**. Pour utiliser **E-mail**, configurez et testez d’abord l’adresse dans **Paramètres**.
 4. Lancez l’acquisition dans **Acquisition et données**. La colonne **Alarme** indique les dépassements en cours. La dernière alarme reste visible quand la mesure revient dans la plage. L’action **Arrêt** enregistre le balayage qui a déclenché l’alarme avant de terminer l’acquisition.
 
-Saisissez les seuils dans l’unité affichée après la mise à l’échelle, y compris si vous utilisez une formule personnalisée. Si une tension est convertie en pression, par exemple, un **Maximum** de `250` déclenche une alarme au-delà de 250 kPa. Sur le graphique temporel, les points et les segments hors limites apparaissent en rouge avec un contour rouge foncé. L’option **Graphique → Options → Général → Afficher les marqueurs d’alarme** contrôle cet affichage.
+Saisissez les seuils dans l’unité affichée après la mise à l’échelle, y compris si vous utilisez une formule personnalisée. Si une tension est convertie en pression, par exemple, un **Maximum** de `250` déclenche une alarme au-delà de 250 kPa. Sur le graphique temporel, les points et les segments hors limites apparaissent en rouge avec un contour rouge foncé. L’option **Graphique → Options → Apparence → Afficher les marqueurs d’alarme** contrôle cet affichage.
 
 Pour inclure les états d’alarme dans les CSV et XLSX, cochez **Paramètres → Inclure les alarmes dans les exports**. Une colonne **Alarme** suit chaque colonne de mesure. Le code `0` indique l’absence d’alarme, `1` un dépassement du seuil bas et `2` un dépassement du seuil haut. Les seuils et les actions sont enregistrés avec la configuration des voies. Au chargement d’un fichier contenant des alarmes, DATAC réactive les options utilisées et affiche les états passés.
 
@@ -94,7 +96,7 @@ Dans **Graphique**, les courbes correspondent aux voies balayées. La colonne **
 
 Sélectionnez plusieurs cellules de la colonne **Marqueur** ou **Style de trait** pour leur appliquer le même choix. Ces colonnes acceptent le copier-coller CSV. Suppr ou Retour arrière rétablit le marqueur rond ou le trait continu.
 
-Dans **Graphique → Options → Général → Fenêtre temporelle**, choisissez **Manuel** et une durée. L’axe garde de la place pour les nouvelles mesures et se décale de la durée choisie quand elles atteignent son bord droit. Déplacez la vue ou zoomez pour consulter les mesures précédentes. **Réinitialiser la vue du graphique** rétablit le suivi automatique.
+Dans **Graphique → Options → Axes → Fenêtre temporelle**, choisissez **Manuel** et une durée. L’axe temporel couvre exactement cette durée. Pendant une acquisition, il avance d’une demi-fenêtre quand les mesures atteignent le bord droit. Déplacez la vue ou zoomez pour consulter les mesures précédentes. **Réinitialiser la vue du graphique** rétablit le suivi automatique.
 
 Sur le graphique temporel, DATAC adapte le détail à la vue. La vue d’ensemble conserve les minima et maxima par groupes de points. Zoomez pour retrouver les mesures individuelles. Pendant l’acquisition, les axes en mode automatique s’agrandissent par paliers. DATAC enregistre toutes les mesures.
 
@@ -107,8 +109,6 @@ Dans **Échelle Y du graphe**, le mode **Normalisée** divise chaque courbe par 
 Utilisez **Rapport d’aspect** pour régler le rapport largeur sur hauteur de la zone de tracé, à l’écran et dans les exports d’image et de code Python. **Auto** utilise tout l’espace disponible. Les titres des axes et la légende se trouvent en dehors de cette zone.
 
 Si les points sont nombreux, DATAC affiche un échantillon représentatif qui conserve les extrêmes et les interruptions des courbes. Zoomez pour inspecter les mesures individuelles. Cette optimisation concerne uniquement le rendu à l’écran.
-
-Dans le menu contextuel, **Moyenne** calcule point par point la moyenne des courbes visibles. Elle est recalculée quand vous changez la visibilité des courbes ou que de nouvelles mesures arrivent.
 
 Les dialogues d’export d’image et de code Python s’ouvrent par défaut dans le dossier de l’acquisition.
 

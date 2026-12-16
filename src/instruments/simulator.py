@@ -2,7 +2,7 @@
 
 from math import sin, tau
 from random import gauss
-from time import monotonic
+from time import monotonic, sleep
 
 from instruments.drivers import IDN, Keysight34972A
 
@@ -36,7 +36,8 @@ class SimulatedScanner(Keysight34972A):
     def _slot_module(self, address):
         return "34901A" if address == 100 else ""
 
-    def prepare_scan(self, channels):
+    def prepare_scan(self, channels, *, timestamps=False):
+        self.scan_timestamps = timestamps
         self.signals = []
         for channel in channels:
             function = channel.function
@@ -69,8 +70,17 @@ class SimulatedScanner(Keysight34972A):
             return None
         if expected_count != len(self.signals):
             raise ValueError("The simulated sweep does not match the configured channels.")
-        phase = tau * (monotonic() - self.started_at) / 15 + self.phase_offset
-        return [
-            center + amplitude * (sin(phase + number * 0.5) + gauss(0, 0.08))
-            for number, center, amplitude in self.signals
-        ]
+        started = monotonic()
+        values = []
+        offsets = [] if self.scan_timestamps else None
+        for number, center, amplitude in self.signals:
+            if offsets is not None:
+                if interrupted():
+                    return None
+                sleep(0.001)
+            measured = monotonic() if offsets is not None else started
+            phase = tau * (measured - self.started_at) / 15 + self.phase_offset
+            values.append(center + amplitude * (sin(phase + number * 0.5) + gauss(0, 0.08)))
+            if offsets is not None:
+                offsets.append(measured - started)
+        return values, offsets

@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 )
 
 from acquisition.files import (
-    CSV_SEPARATOR, acquisition_filename, acquisition_snapshot, acquisition_template, instrument_display_name,
+    CSV_SEPARATOR, acquisition_filename, acquisition_snapshot, acquisition_template,
     migrate_multi_templates, multi_acquisition_paths,
     read_acquisitions, validate_instrument_names, write_acquisition_copy,
 )
@@ -92,9 +92,6 @@ class MainWindow(QMainWindow):
         save.setShortcut(QKeySequence.StandardKey.Save)
         self.load_action = bind_text(file_menu.addAction("", self.load_acquisition), "Load acquisition file")
         self.load_action.setShortcut(QKeySequence.StandardKey.Open)
-        self.loaded_resume_menu = bind_text(file_menu.addMenu(""), "Continue in loaded files", "setTitle")
-        self.loaded_resume_menu.setEnabled(False)
-        self.loaded_resume_menu.aboutToShow.connect(self._populate_loaded_resume_menu)
         if sys.platform == "darwin":
             # Qt moves these entries from the File menu into the native application menu.
             for label, callback, role in (
@@ -129,7 +126,6 @@ class MainWindow(QMainWindow):
             self.data_tab.update_decimal_format()
             self._apply_alarm_preferences()
             self.graph_tab.update_graph_language()
-            self.graph_tab.update_scale_preference()
 
     def _apply_alarm_preferences(self):
         enabled = self.settings.value(ALARMS_ENABLED_KEY, False, type=bool)
@@ -193,20 +189,8 @@ class MainWindow(QMainWindow):
         self.tabs.set_page_enabled(self.device_tab, not active)
         self.sensors_tab.set_acquisition_active(active)
         self.load_action.setEnabled(not active)
-        self.loaded_resume_menu.setEnabled(not active and bool(self.data_tab.loaded_recordings))
         if not active and self.close_after_acquisition:
             self._finish_close()
-
-    def _populate_loaded_resume_menu(self):
-        menu = self.loaded_resume_menu
-        menu.clear()
-        recordings = self.data_tab.loaded_recordings
-        if len(recordings) > 1:
-            menu.addAction(tr("All loaded instruments"), lambda: self.data_tab.resume_loaded_acquisition())
-            menu.addSeparator()
-        for port, recording in recordings.items():
-            action = menu.addAction(instrument_display_name(recording.instruments[0]).replace("&", "&&"))
-            action.triggered.connect(lambda checked=False, port=port: self.data_tab.resume_loaded_acquisition(port))
 
     def closeEvent(self, event):
         """Confirm shutdown when required and let background tasks finish before closing."""
@@ -306,7 +290,7 @@ class MainWindow(QMainWindow):
                 recorded.export_alarms = acquisition.export_alarms
                 recorded.delimiter = CSV_SEPARATOR
                 xlsx = path.suffix.casefold() == ".xlsx"
-                recorded.set_source(path, seconds_per_unit=60 if xlsx else 1)
+                recorded.set_source(path, seconds_per_unit=60 if xlsx and not recorded.channel_timestamps else 1)
                 self.data_tab.acquisition = recorded
             elif recorded.source is not None and recorded.source.resolve() == path.resolve():
                 recorded.source = None
@@ -349,7 +333,7 @@ class MainWindow(QMainWindow):
             for recording, path in saved_recordings:
                 recording.export_alarms = export_alarms
                 recording.delimiter = CSV_SEPARATOR
-                recording.set_source(path, seconds_per_unit=60 if file_format == "xlsx" else 1)
+                recording.set_source(path, seconds_per_unit=60 if file_format == "xlsx" and not recording.channel_timestamps else 1)
         except (OSError, ValueError, csv.Error) as exc:
             MessageBox.critical(self, tr("Save failed"), str(exc))
             return False
@@ -416,7 +400,6 @@ class MainWindow(QMainWindow):
         self.checking_serial_settings = serial_check
         self.set_configuration_tabs_enabled(False)
         self.load_action.setEnabled(False)
-        self.loaded_resume_menu.setEnabled(False)
         self.device_tab.setEnabled(False)
         self.device_tab.check_configuration(instruments, serial_check=serial_check)
 
@@ -532,7 +515,6 @@ class MainWindow(QMainWindow):
         """Restore the controls disabled during instrument verification."""
         self.set_configuration_tabs_enabled(True)
         self.load_action.setEnabled(True)
-        self.loaded_resume_menu.setEnabled(bool(self.data_tab.loaded_recordings))
         self.device_tab.setEnabled(True)
         self.pending_configuration = None
 

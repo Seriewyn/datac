@@ -99,12 +99,18 @@ class CurveSamples:
     screen_window: tuple | None = None
     resumed_indices: array | None = None
     reference_scale: tuple[float, float] | None = None
+    channel_offsets: array | None = None
 
     def _sample_range(self):
         if self.sampled_indices is None:
             return self.start, self.stop
         start = bisect_left(self.sampled_indices, self.start)
-        return start, bisect_left(self.sampled_indices, self.stop, lo=start)
+        stop = bisect_left(self.sampled_indices, self.stop, lo=start)
+        if self.budget is not None and 0 < start < stop and self.sampled_indices[start] != self.start:
+            # The sweep just before the window can belong to another instrument.
+            # Keep this curve's own preceding point so the line reaches the left edge.
+            start -= 1
+        return start, stop
 
     def pause_edges(self, start, stop):
         """Return the two neighbouring sample indices at each resume within this window."""
@@ -121,18 +127,19 @@ class CurveSamples:
         edges = self.pause_edges(start, stop)
         if self.budget is not None and stop - start > self.budget:
             indices = self.overview.indices(self.values, start, stop, self.budget)
-            if edges.size:
-                indices = np.union1d(indices, edges)
+            # Keep the first segment intact when drawing through the window edge.
+            indices = np.union1d(indices, np.concatenate(([start, start + 1], edges)))
             y = np.fromiter((self.values[index] for index in indices), dtype=float, count=len(indices))
         else:
             indices = range(start, stop)
             y = np.asarray(self.values[start:stop])
-        if sampled is not None:
-            x = np.fromiter((self.times[sampled[index]] for index in indices), dtype=float, count=len(indices))
-        elif isinstance(indices, range):
+        source_indices = indices if sampled is None else (sampled[index] for index in indices)
+        if isinstance(source_indices, range) and self.channel_offsets is None:
             x = np.asarray(self.times[start:stop])
         else:
-            x = np.fromiter((self.times[index] for index in indices), dtype=float, count=len(indices))
+            offsets = self.channel_offsets
+            x = np.fromiter((self.times[index] + (offsets[index] if offsets is not None else 0)
+                             for index in source_indices), dtype=float, count=len(indices))
         keep = edges - start
         if not isinstance(indices, range) and edges.size:
             keep = np.searchsorted(indices, edges)

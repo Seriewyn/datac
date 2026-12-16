@@ -24,19 +24,24 @@ import pandas as pd
 def read_acquisition(path, row_limit=None):
     """Read the channel headers and samples from a DATAC acquisition."""
     export_alarms = False
+    channel_dates = False
     if path.suffix.casefold() == ".xlsx":
         sheet = pd.read_excel(path, sheet_name="Datac", header=None, dtype=object, keep_default_na=False)
         headers = (tuple(row) for row in sheet.iloc[:, :2].itertuples(index=False, name=None))
         for index, header in enumerate(headers):
             if header[:1] == ALARM_STATUS_MARKER:
                 export_alarms = str(header[1]) == "1"
-            if header in DATA_SECONDS_PER_UNIT:
-                labels = sheet.iloc[index, 2:].tolist()
-                while labels and labels[-1] == "":
-                    labels.pop()
+            if header == (*CHANNEL_DATE_MARKER, ""):
+                channel_dates = True
+                continue
+            if channel_dates or header in DATA_SECONDS_PER_UNIT:
+                headings = sheet.iloc[index].tolist()
+                while headings and headings[-1] == "":
+                    headings.pop()
                 end = None if row_limit is None else index + 1 + row_limit
-                data = sheet.iloc[index + 1:end, :len(labels) + 2]
-                return measurement_data(labels, data, export_alarms, DATA_SECONDS_PER_UNIT[header])
+                data = sheet.iloc[index + 1:end, :len(headings)]
+                return measurement_data(headings, data, export_alarms, DATA_SECONDS_PER_UNIT.get(header),
+                                        channel_dates=channel_dates)
     else:
         with path.open(encoding="utf-8-sig", newline="") as stream:
             stream.readline()
@@ -45,16 +50,26 @@ def read_acquisition(path, row_limit=None):
             for row in csv.reader(stream, delimiter=delimiter):
                 if tuple(row[:1]) == ALARM_STATUS_MARKER:
                     export_alarms = str(row[1]) == "1"
+                if tuple(row) == CHANNEL_DATE_MARKER:
+                    channel_dates = True
+                    continue
                 header = tuple(row[:2])
-                if header in DATA_SECONDS_PER_UNIT:
-                    labels = row[2:]
+                if channel_dates or header in DATA_SECONDS_PER_UNIT:
                     data = pd.read_csv(stream, sep=delimiter, header=None, names=range(len(row)),
                                        dtype=str, keep_default_na=False, nrows=row_limit)
-                    return measurement_data(labels, data, export_alarms, DATA_SECONDS_PER_UNIT[header])
+                    return measurement_data(row, data, export_alarms, DATA_SECONDS_PER_UNIT.get(header),
+                                            channel_dates=channel_dates)
     raise ValueError(f"No DATAC measurements found in {path}")
 
 
-def measurement_data(labels, data, export_alarms, seconds_per_unit):
+def measurement_data(headings, data, export_alarms, seconds_per_unit, *, channel_dates=False):
+    if channel_dates:
+        stride = 3 if export_alarms else 2
+        dates = data.iloc[:, ::stride]
+        readings = data.iloc[:, [0, 0, *range(1, len(headings), stride)]].copy()
+        readings.attrs["channel_dates"] = dates
+        return headings[1::stride], readings, 1
+    labels = headings[2:]
     if export_alarms:
         return labels[::2], data.iloc[:, [0, 1, *range(2, len(labels) + 2, 2)]], seconds_per_unit
     return labels, data, seconds_per_unit
@@ -65,10 +80,14 @@ def numeric(column):
     return pd.to_numeric(column.astype(str).str.replace(",", ".", regex=False), errors="coerce")
 
 
-def plot_time(data, seconds_per_unit, origin=None):
-    if origin is None:
+def plot_time(data, seconds_per_unit, origin=None, *, channel=0):
+    dates = data.attrs.get("channel_dates")
+    if dates is None and origin is None:
         return numeric(data.iloc[:, 1]) * seconds_per_unit / SECONDS_PER_UNIT
-    timestamps = pd.to_datetime(data.iloc[:, 0], format="%d/%m/%Y %H:%M:%S.%f")
+    timestamps = data.iloc[:, 0] if dates is None else dates.iloc[:, channel]
+    timestamps = pd.to_datetime(timestamps, format="%d/%m/%Y %H:%M:%S.%f")
+    if origin is None:
+        origin = pd.to_datetime(dates.iloc[0, 0], format="%d/%m/%Y %H:%M:%S.%f")
     return (timestamps - pd.Timestamp(origin)).dt.total_seconds() / SECONDS_PER_UNIT
 
 
@@ -260,8 +279,8 @@ def main():
                 labels, data, seconds_per_unit = read_acquisition(base / filename, row_count)
                 if tuple(labels) != expected:
                     raise ValueError(f"The original channel headers have changed in {filename}.")
-                time = plot_time(data, seconds_per_unit, TIMELINE_START)
                 for column in range(len(labels)):
+                    time = plot_time(data, seconds_per_unit, TIMELINE_START, channel=column)
                     columns[offset + column] = time, numeric(data.iloc[:, column + 2])
                 offset += len(labels)
             curves = ((curve, *columns[curve["column"]]) for curve in CURVES)
@@ -269,11 +288,11 @@ def main():
             labels, data, seconds_per_unit = read_acquisition(data_file)
             if not labels or data.empty:
                 raise ValueError(f"No channel samples found in {data_file}")
-            time = plot_time(data, seconds_per_unit)
+            times = [plot_time(data, seconds_per_unit, channel=column) for column in range(len(labels))]
             if WINDOW_SECONDS is not None:
-                window_left = time.max() - WINDOW_SECONDS / SECONDS_PER_UNIT
+                window_left = max(time.max() for time in times) - WINDOW_SECONDS / SECONDS_PER_UNIT
             palette = plt.rcParams["axes.prop_cycle"].by_key()["color"]
-            curves = ((curve, time, values) for values, curve in alternate_curves(labels, data, palette))
+            curves = ((curve, time, values) for time, (values, curve) in zip(times, alternate_curves(labels, data, palette)))
     except (OSError, ValueError, ImportError) as exc:
         parser.error(str(exc))
     figure, axes = plt.subplots(figsize=FIGURE_SIZE, layout="constrained")

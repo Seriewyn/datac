@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 
 from acquisition.alarm_email import AlarmEmailJob, AlarmEmailSettings
 from acquisition.files import (
-    LAST_ACQUISITION_KEY, AcquisitionData, AcquisitionSample, RecordingContinuation,
+    CHANNEL_TIMESTAMPS_KEY, LAST_ACQUISITION_KEY, AcquisitionData, AcquisitionSample, RecordingContinuation,
     acquisition_columns, acquisition_filename,
     acquisition_parts, acquisition_snapshot, alarm_code, acquisition_template, instrument_display_name,
     last_completed_recording, multi_acquisition_paths, remember_completed_acquisition,
@@ -422,7 +422,11 @@ class DataTab(QWidget):
                 codes = [0] * len(self.scan_rows)
                 codes[channels] = sample.alarm_codes
             elapsed = (sample.timestamp - self.timeline_start).total_seconds() / 60
-            yield AcquisitionSample(sample.timestamp, elapsed, values, codes, after_pause=sample.after_pause)
+            offsets = None
+            if sample.channel_offsets is not None:
+                offsets = [0.0] * len(self.scan_rows)
+                offsets[channels] = sample.channel_offsets
+            yield AcquisitionSample(sample.timestamp, elapsed, values, codes, sample.after_pause, offsets)
 
     def resume_loaded_acquisition(self, port=None):
         """Append measurements to the explicitly selected loaded recordings."""
@@ -477,6 +481,7 @@ class DataTab(QWidget):
         self.alarm_email_config = AlarmEmailSettings.load(settings)
         self.alarm_email_delay = settings.value(ALARM_EMAIL_DELAY_KEY, 30, type=int) * 60
         file_format = settings.value("acquisition/format", "csv", type=str)
+        channel_timestamps = settings.value(CHANNEL_TIMESTAMPS_KEY, False, type=bool)
         last_acquisition = settings.value(LAST_ACQUISITION_KEY, {})
         if not isinstance(last_acquisition, dict) or any(
             instrument.port not in last_acquisition for instrument in targets
@@ -498,7 +503,9 @@ class DataTab(QWidget):
                     )
                 continuation = RecordingContinuation.from_acquisition(previous)
                 acquisition = acquisition_snapshot([instrument], previous)
-                if acquisition.columns is None or (not resume_loaded and acquisition.export_alarms != export_alarms):
+                if acquisition.columns is None or (not resume_loaded and (
+                    acquisition.export_alarms != export_alarms or acquisition.channel_timestamps != channel_timestamps
+                )):
                     continuation = None
                 pending.append((instrument, previous, acquisition, continuation))
 
@@ -551,7 +558,7 @@ class DataTab(QWidget):
                 else:
                     path = continuation = None
                     acquisition = AcquisitionData([instrument], columns=acquisition_columns([instrument]),
-                                                  export_alarms=export_alarms)
+                                                  export_alarms=export_alarms, channel_timestamps=channel_timestamps)
                 prepared.append((instrument.port, acquisition, continuation, path))
 
             if any((path.suffix.casefold() if path else f".{file_format}") == ".xlsx"
@@ -745,7 +752,7 @@ class DataTab(QWidget):
         self._take_readings(worker)
         xlsx = Path(filename).suffix.casefold() == ".xlsx"
         continuation = worker.continuation
-        time_unit = continuation.seconds_per_unit if continuation else (60 if xlsx else 1)
+        time_unit = continuation.seconds_per_unit if continuation else (60 if xlsx and not worker.acquisition.channel_timestamps else 1)
         worker.acquisition.set_source(filename, seconds_per_unit=time_unit)
         self.completed_recordings.append(replace(worker.acquisition))
         port = worker.acquisition.instruments[0].port

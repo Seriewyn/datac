@@ -51,6 +51,7 @@ from ui.messages import MessageBox
 
 
 AXIS_LABEL_SIZE = f"{GRAPH_TEXT_SIZE + 1}px"
+PLOT_BORDER_WIDTH = 16
 MARKER_SIZE = 7
 CURVE_WIDTH = 1
 ALARM_RED = "#f04444"
@@ -142,6 +143,7 @@ class GraphSeries:
     unit: str
     curve: pg.PlotDataItem
     values: array = field(default_factory=lambda: array("d"))
+    channel_offsets: array | None = None
     sampled_indices: array | None = None
     sampled_values: array | None = None
     resumed_indices: array = field(default_factory=lambda: array("q"))
@@ -192,20 +194,12 @@ class DecimalAxis(pg.AxisItem):
 
 
 class TimeAxis(DecimalAxis):
-    """Keep the zero label visible while omitting its tick line."""
-    def boundingRect(self):
-        # The zero label is centered on the left edge of the axis.
-        """Leave space for the label centered on the axis origin."""
-        return super().boundingRect().adjusted(-12, 0, 0, 0)
+    """Keep the label at the start of the time axis visible."""
 
-    def generateDrawSpecs(self, painter):
-        """Remove the zero tick segment from the axis drawing commands."""
-        specs = super().generateDrawSpecs(painter)
-        if specs is None or 0 not in self.range:
-            return specs
-        axis, ticks, labels = specs
-        origin = 0 if self.range[0] == 0 else self.width()
-        return axis, [tick for tick in ticks if abs(tick[1].x() - origin) > 1e-8], labels
+    def boundingRect(self):
+        """Allow the first label to extend left of its tick."""
+        label_overhang = 3 * GRAPH_TEXT_SIZE
+        return super().boundingRect().adjusted(-label_overhang, 0, 0, 0)
 
 
 class GraphTable(QTableWidget):
@@ -661,7 +655,7 @@ class GraphTab(QWidget):
             plot.showAxis(side)
             plot.getAxis(side).setStyle(showValues=False, tickLength=0)
         plot.getAxis("top").setHeight(16)
-        plot.getAxis("right").setWidth(16)
+        plot.getAxis("right").setWidth(PLOT_BORDER_WIDTH)
         for axis in ("bottom", "left"):
             plot.getAxis(axis).enableAutoSIPrefix(False)
 
@@ -674,13 +668,17 @@ class GraphTab(QWidget):
         self.options_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         menu = view.menu
         menu.setParent(self.options_button, menu.windowFlags())
-        self.general_menu = QMenu(tr("General"), menu)
-        panel = QWidget()
-        fields = QFormLayout(panel)
-        action = QWidgetAction(self.general_menu)
-        action.setDefaultWidget(panel)
-        self.general_menu.addAction(action)
-        menu.insertMenu(self._plot_option_actions[0][1], self.general_menu)
+        self.axes_menu = QMenu(tr("Axes"), menu)
+        self.appearance_menu = QMenu(tr("Appearance"), menu)
+        axes_fields = QFormLayout()
+        appearance_fields = QFormLayout()
+        for submenu, fields in ((self.axes_menu, axes_fields), (self.appearance_menu, appearance_fields)):
+            panel = QWidget()
+            panel.setLayout(fields)
+            action = QWidgetAction(submenu)
+            action.setDefaultWidget(panel)
+            submenu.addAction(action)
+            menu.insertMenu(self._plot_option_actions[0][1], submenu)
         self.options_button.setMenu(menu)
         tools.addWidget(self.options_button)
         tools.addStretch()
@@ -700,7 +698,6 @@ class GraphTab(QWidget):
         self.scale_mode.setCurrentIndex(self.scale_mode.findData(graph_scale_mode(self.settings)))
         self.scale_mode.currentIndexChanged.connect(self._set_scale_mode)
         scale_label.setBuddy(self.scale_mode)
-        fields.addRow(scale_label, self.scale_mode)
         aspect_label = bind_text(QLabel(), "Aspect ratio")
         self.aspect_ratio = QComboBox()
         bind_choices(self.aspect_ratio, (("Auto" if ratio == "auto" else ratio, ratio)
@@ -710,11 +707,9 @@ class GraphTab(QWidget):
         self.plot_area.set_ratio(ASPECT_RATIOS[self.aspect_ratio.currentData()])
         self.aspect_ratio.currentIndexChanged.connect(self._set_aspect_ratio)
         aspect_label.setBuddy(self.aspect_ratio)
-        fields.addRow(aspect_label, self.aspect_ratio)
         self.show_alarms = bind_text(QCheckBox(), "Show alarm markers")
         self.show_alarms.setChecked(self.settings.value("graph/show_alarms", True, type=bool))
         self.show_alarms.toggled.connect(self._set_show_alarms)
-        fields.addRow(self.show_alarms)
         time_label = bind_text(QLabel(), "Time unit")
         self.time_unit = QComboBox()
         bind_choices(self.time_unit, TIME_UNITS)
@@ -722,7 +717,7 @@ class GraphTab(QWidget):
         self.time_unit.setCurrentIndex(self.time_unit.findData(dict(TIME_UNITS).get(saved_unit, 60)))
         self.time_unit.currentIndexChanged.connect(self._set_time_unit)
         time_label.setBuddy(self.time_unit)
-        fields.addRow(time_label, self.time_unit)
+        axes_fields.addRow(time_label, self.time_unit)
         window_label = bind_text(QLabel(), "Time window")
         window_controls = QHBoxLayout()
         self.time_window = QComboBox()
@@ -743,7 +738,10 @@ class GraphTab(QWidget):
         for control in (self.time_window, self.window_duration, self.window_unit):
             window_controls.addWidget(control)
         window_label.setBuddy(self.time_window)
-        fields.addRow(window_label, window_controls)
+        axes_fields.addRow(window_label, window_controls)
+        axes_fields.addRow(scale_label, self.scale_mode)
+
+        appearance_fields.addRow(aspect_label, self.aspect_ratio)
         background_label = bind_text(QLabel(), "Background")
         self.background = QComboBox()
         bind_choices(self.background, (("Auto", "auto"), ("White", "white"), ("Black", "black")))
@@ -751,7 +749,7 @@ class GraphTab(QWidget):
         self.background.setCurrentIndex(max(0, self.background.findData(saved_background)))
         self.background.currentIndexChanged.connect(self._change_background)
         background_label.setBuddy(self.background)
-        fields.addRow(background_label, self.background)
+        appearance_fields.addRow(background_label, self.background)
         language_label = bind_text(QLabel(), "Language")
         self.language = QComboBox()
         bind_choices(self.language, (("Auto", "auto"), ("English", "en"), ("Français", "fr")))
@@ -759,7 +757,8 @@ class GraphTab(QWidget):
         self.language.setCurrentIndex(max(0, self.language.findData(saved_language)))
         self.language.currentIndexChanged.connect(self._change_graph_language)
         language_label.setBuddy(self.language)
-        fields.addRow(language_label, self.language)
+        appearance_fields.addRow(language_label, self.language)
+        appearance_fields.addRow(self.show_alarms)
         space_graph_menu(menu, self.palette())
         self.exports = ExportButtons()
         save = bind_text(self.exports.save_image, "Save image")
@@ -834,6 +833,7 @@ class GraphTab(QWidget):
         self.first_time = None
         self.latest_time = None
         self.first_positive_time = None
+        self.max_channel_offset = 0.0
         self.live_time_window = None
         self.alarm_indices = []
         self.times_sorted = True
@@ -980,27 +980,13 @@ class GraphTab(QWidget):
         menu.aboutToHide.connect(self._hide_plot_context_actions)
         self._hide_plot_context_actions()
 
-        _, downsample, *_ = plot.ctrlMenu.actions()
-        plot.ctrlMenu.removeAction(downsample)
+        transforms, downsample, average, alpha, grid, *_ = plot.ctrlMenu.actions()
+        for action in (downsample, average, alpha):
+            plot.ctrlMenu.removeAction(action)
         plot.ctrl.phasemapCheck.hide()
-        names = ("Transforms", "Average", "Alpha", "Grid")
-        self._plot_option_actions = tuple(zip(names, plot.ctrlMenu.actions()))
-        for name, action in self._plot_option_actions:
+        self._plot_option_actions = (("Transforms", transforms), ("Grid", grid))
+        for _, action in self._plot_option_actions:
             menu.addAction(action)
-            if name == "Average":
-                submenu = action.menu()
-                submenu.removeAction(submenu.actions()[0])
-                panel = QWidget()
-                layout = QVBoxLayout(panel)
-                self.average_check = bind_text(QCheckBox(), "Average visible curves")
-                bind_text(self.average_check, "Average visible curves point by point.", "setToolTip")
-                self.average_check.setChecked(plot.ctrl.averageGroup.isChecked())
-                self.average_check.toggled.connect(plot.ctrl.averageGroup.setChecked)
-                plot.ctrl.averageGroup.toggled.connect(self.average_check.setChecked)
-                layout.addWidget(self.average_check)
-                widget_action = QWidgetAction(submenu)
-                widget_action.setDefaultWidget(panel)
-                submenu.addAction(widget_action)
 
     def _hide_plot_context_actions(self):
         for action in self.plotWidget.getViewBox().context_actions:
@@ -1011,12 +997,11 @@ class GraphTab(QWidget):
         menu = plot.getViewBox().menu
         menu.viewAll.setText(tr("Reset view"))
         self.show_all_action.setText(tr("Show all curves"))
-        self.general_menu.setTitle(tr("General"))
+        self.axes_menu.setTitle(tr("Axes"))
+        self.appearance_menu.setTitle(tr("Appearance"))
         plot.ctrl.retranslateUi(plot.ctrlMenu)
         for source, action in self._plot_option_actions:
             action.setText(QCoreApplication.translate("PlotItem", source))
-        self.average_check.setText(tr("Average visible curves"))
-        self.average_check.setToolTip(tr("Average visible curves point by point."))
         space_graph_menu(menu, self.palette())
 
     def changeEvent(self, event):
@@ -1155,15 +1140,12 @@ class GraphTab(QWidget):
         elif self._subtract_mean():
             y_label = tr("{label} − mean", language=language, label=value)
         if self.scale_mode.currentData() == "reference":
-            y_label = ""
+            y_label = tr("Ref", language=language)
         for side, label in (("bottom", x_label), ("left", y_label)):
             self.plotWidget.setLabel(side, label, **{"font-size": AXIS_LABEL_SIZE})
             # Reposition the label even if the axis geometry did not change.
             self.plotWidget.getAxis(side).resizeEvent()
         self.plotWidget.setLimits(xMin=self._default_x_min if mode == "phase" or log_x else 0)
-
-    def update_scale_preference(self):
-        self.scale_mode.setCurrentIndex(self.scale_mode.findData(graph_scale_mode(self.settings)))
 
     def _set_scale_mode(self):
         """Switch Y-axis modes while preserving each curve's reference settings."""
@@ -1206,6 +1188,7 @@ class GraphTab(QWidget):
             plot.getAxis(side).setLogMode(controls.logYCheck.isChecked())
         left_axis = plot.getAxis("left")
         left_axis.setStyle(showValues=not enabled)
+        left_axis.setWidth(PLOT_BORDER_WIDTH if enabled else None)
         left_axis.setTicks([[(n, "") for n in range(-5, 6)]] if enabled else None)
         self._update_reference_grid()
         view.setMouseEnabled(y=not enabled)
@@ -1238,6 +1221,7 @@ class GraphTab(QWidget):
         if self.scale_mode.currentData() == "reference":
             for row, series in enumerate(self.series):
                 self._fit_reference(row, series)
+            self._refresh_legend()
             view.enableAutoRange(axis="x")
             view.setYRange(-5, 5, padding=0)
         else:
@@ -1281,16 +1265,18 @@ class GraphTab(QWidget):
         origin = self.first_positive_time if logarithmic else self.first_time
         if origin is None or self._coordinate_mode() not in ("", "derivative"):
             return None
-        origin = max(0, origin)
+        # A first reading can arrive after the acquisition clock has started.
+        # Keep linear time windows aligned to that clock's zero.
+        origin = origin if logarithmic else 0
         live = self.data_tab.worker is not None
-        if duration is not None and live:
-            width = duration * (1 + LIVE_TIME_PADDING)
-            steps = max(0, floor((latest - origin - width) / duration) + 1)
-            start = origin + steps * duration
-            bounds = start, start + width
-        elif duration is not None:
-            start = max(origin, latest - duration)
-            bounds = start, max(latest, start + min(duration, 1))
+        if duration is not None:
+            if live:
+                step = duration / 2
+                steps = max(0, floor((latest - origin - duration) / step) + 1)
+                start = origin + steps * step
+            else:
+                start = max(origin, latest - duration)
+            bounds = start, start + duration
         elif live:
             current = self.live_time_window
             if current is None or origin != current[0] or latest >= current[1]:
@@ -1570,6 +1556,7 @@ class GraphTab(QWidget):
         self.first_time = None
         self.latest_time = None
         self.first_positive_time = None
+        self.max_channel_offset = 0.0
         self.live_time_window = None
         self.alarm_indices = [[] for _ in channels]
         self.alarm_markers.clear()
@@ -1681,12 +1668,13 @@ class GraphTab(QWidget):
                     series.reference_fitted = True
                 if finished:
                     self._update_reference_cells(row, series)
-                    self._render_curves()
+                    self._reference_changed()
                 break
 
     def _reference_changed(self):
         self.cursor_point.hide()
         self.point_tooltip.hide()
+        self._refresh_legend()
         self._render_curves()
 
     def _fit_reference(self, row, series):
@@ -1840,8 +1828,14 @@ class GraphTab(QWidget):
     def _legend_label(self, series):
         """Combine the channel label with its scale factor and unit when applicable."""
         mode = self.scale_mode.currentData()
-        details = [series.factor] if mode == "normalized" else []
         unit = series.unit.strip()
+        if mode == "reference":
+            reference = display_decimal(f"{series.reference_y:.4g}", self.decimal_separator)
+            scale = display_decimal(f"{series.scale_y:.4g}", self.decimal_separator)
+            ref_label = tr("Ref", language=self.graph_language)
+            per_division = f"{unit}/div" if unit else "/div"
+            return f"{series.label} ({ref_label} {reference} · {scale} {per_division})"
+        details = [series.factor] if mode == "normalized" else []
         if self._coordinate_mode() in ("derivative", "phase"):
             inverse_time = f"{self.time_unit.currentText()}⁻¹"
             unit = f"{unit}·{inverse_time}" if unit else inverse_time
@@ -1869,9 +1863,23 @@ class GraphTab(QWidget):
         first = len(self.times)
         elapsed = [sample.minutes * 60 for sample in samples]
         batch_start, batch_end = min(elapsed), max(elapsed)
+        offsets = None
+        if any(sample.channel_offsets is not None for sample in samples):
+            offsets = np.asarray([
+                [sample.channel_offsets[index] for index in self.data_tab.graph_channel_indices]
+                if sample.channel_offsets is not None else [0.0] * len(self.series)
+                for sample in samples
+            ])
+            sample_times = np.asarray(elapsed)[:, None] + offsets
+            sampled_times = sample_times[values != np.inf]
+            if sampled_times.size:
+                batch_end = max(batch_end, float(sampled_times.max()))
+            self.max_channel_offset = max(self.max_channel_offset, float(offsets.max()))
         self.first_time = batch_start if self.first_time is None else min(self.first_time, batch_start)
         self.latest_time = batch_end if self.latest_time is None else max(self.latest_time, batch_end)
         positive = min((value for value in elapsed if value > 0), default=float("inf"))
+        if offsets is not None:
+            positive = min(positive, float(np.min(sampled_times[sampled_times > 0], initial=np.inf)))
         if isfinite(positive):
             self.first_positive_time = min(self.first_positive_time or positive, positive)
         if self.times_sorted:
@@ -1888,8 +1896,17 @@ class GraphTab(QWidget):
         minima = np.fmin.reduce(finite_values, axis=0, initial=np.inf)
         maxima = np.fmax.reduce(finite_values, axis=0, initial=-np.inf)
         resumed = np.fromiter((row for row, sample in enumerate(samples) if sample.after_pause), dtype=np.int64)
-        for series, raw, column, low, high in zip(self.series, values.T, finite_values.T, minima, maxima):
+        for index, (series, raw, column, low, high) in enumerate(
+            zip(self.series, values.T, finite_values.T, minima, maxima)
+        ):
             series.values.frombytes(column.tobytes())
+            if offsets is not None and series.channel_offsets is None:
+                series.channel_offsets = array("d", [0.0]) * first
+            if series.channel_offsets is not None:
+                if offsets is None:
+                    series.channel_offsets.extend(array("d", [0.0]) * len(elapsed))
+                else:
+                    series.channel_offsets.frombytes(offsets[:, index].tobytes())
             if series.sampled_indices is not None:
                 sampled = np.flatnonzero(raw != np.inf)
                 if resumed.size:
@@ -1912,7 +1929,7 @@ class GraphTab(QWidget):
             return 0, len(self.times)
         low, high = view.viewRange()[0]
         unit = self.time_unit.currentData()
-        return (max(0, bisect_left(self.times, low * unit) - 1),
+        return (max(0, bisect_left(self.times, low * unit - self.max_channel_offset) - 1),
                 min(len(self.times), bisect_right(self.times, high * unit) + 1))
 
     def _update_sample_bounds(self, visible, unit, scaled):
@@ -1942,8 +1959,8 @@ class GraphTab(QWidget):
         self.live_y_range = y_bounds if live else None
         x_bounds = None
         if view.time_window_bounds is None:
-            span = max(self.latest_time - self.first_time, 1)
-            x_bounds = self.first_time / unit, (self.first_time + span * 1.02) / unit
+            span = max(self.latest_time, 1)
+            x_bounds = 0, span * 1.02 / unit
         view.sample_bounds = x_bounds, y_bounds
         view.updateAutoRange()
 
@@ -2051,12 +2068,14 @@ class GraphTab(QWidget):
                 curve_window = None if average_window is not None else screen_window
                 windows.append(CurveSamples(self.times, values, series.sampled_indices, overview, start,
                                             history_stop, unit, exponent, history_budget, transform, curve_window,
-                                            resumed_indices=series.resumed_indices, reference_scale=reference_scale))
+                                            resumed_indices=series.resumed_indices, reference_scale=reference_scale,
+                                            channel_offsets=series.channel_offsets))
             if live_tail:
                 tail_start = max(start, history_stop - 1)
                 windows.append(CurveSamples(self.times, values, series.sampled_indices, overview,
                                             tail_start, stop, unit, exponent, max(64, budget // 4),
-                                            resumed_indices=series.resumed_indices, reference_scale=reference_scale))
+                                            resumed_indices=series.resumed_indices, reference_scale=reference_scale,
+                                            channel_offsets=series.channel_offsets))
             plans.append((series, history_key, new_history, live_tail))
 
         work = (key, plans, restore_auto_range, full, auto_detail, average_window is not None)
@@ -2147,7 +2166,9 @@ class GraphTab(QWidget):
                 continue
 
             def coordinates(sample_indices):
-                elapsed = np.asarray(self.times)[sample_indices]
+                elapsed = np.fromiter((self.times[index] for index in sample_indices), dtype=float)
+                if series.channel_offsets is not None:
+                    elapsed += np.fromiter((series.channel_offsets[index] for index in sample_indices), dtype=float)
                 y = np.asarray([series.values[index] for index in sample_indices])
                 y = self._display_y(series, y)
                 return self._alarm_axis(elapsed / seconds_per_unit, log_x), self._alarm_axis(y, log_y)
@@ -2318,67 +2339,63 @@ class GraphTab(QWidget):
         if self.highlight_button.isChecked():
             hovered = None if dragging else self.legend.curve_at(position) or self._curve_at(position)
             self._highlight_curve(hovered)
-        if dragging or not self.times or not view.sceneBoundingRect().contains(position):
-            self.cursor_point.hide()
-            self.point_tooltip.hide()
-            return
-        point = view.mapSceneToView(position)
-        log_axes = self._log_axes()
-        if self._coordinate_mode() or self._subtract_mean() or any(log_axes):
-            self._show_transformed_point(point, view.viewPixelSize(), log_axes)
-            return
-        seconds_per_unit = self.time_unit.currentData()
-        index = self._nearest_time(point.x() * seconds_per_unit)
-        candidates = [
-            (float(self._display_y(series, series.values[index])), series)
-            for series in self.series if series.curve.isVisible() and isfinite(series.values[index])
-        ]
-        if not candidates:
-            self.cursor_point.hide()
-            self.point_tooltip.hide()
-            return
-        normalized, series = min(candidates, key=lambda candidate: abs(candidate[0] - point.y()))
-        time = self.times[index] / seconds_per_unit
-        value = series.values[index]
-        self.cursor_point.setPos(time, normalized)
-        self.cursor_point.show()
-        unit = self.time_unit.currentText()
-        shown_time = display_decimal(f"{time:.4g}", self.decimal_separator)
-        shown_value = display_decimal(f"{value:.6g}", self.decimal_separator)
-        reading = f"{shown_time} {unit} · {shown_value} {series.unit}".rstrip()
-        self.point_tooltip.show_reading(QCursor.pos(), series.label, reading)
-
-    def _nearest_time(self, elapsed):
-        if not self.times_sorted:
-            return int(np.abs(np.asarray(self.times) - elapsed).argmin())
-        after = min(bisect_left(self.times, elapsed), len(self.times) - 1)
-        before = max(0, after - 1)
-        nearest = before if elapsed - self.times[before] <= self.times[after] - elapsed else after
-        return bisect_left(self.times, self.times[nearest])
-
-    def _show_transformed_point(self, point, pixel_size, log_axes):
-        """Find the nearest plotted point when the axes no longer show raw measurements."""
         best = None
-        for series in self.series:
-            if not series.curve.isVisible():
-                continue
-            x, y = series.curve.curve.getData()
-            if x is None or not x.size:
-                continue
-            distances = np.hypot((x - point.x()) / pixel_size[0], (y - point.y()) / pixel_size[1])
-            index = int(np.argmin(np.where(np.isfinite(distances), distances, np.inf)))
-            distance = distances[index]
-            if isfinite(distance) and (best is None or distance < best[0]):
-                best = (distance, x[index], y[index], series.label)
+        if not dragging and view.sceneBoundingRect().contains(position):
+            best = self._nearest_displayed_point(view, position)
         if best is None:
             self.cursor_point.hide()
             self.point_tooltip.hide()
             return
-        _, x, y, label = best
-        self.cursor_point.setPos(x, y)
+
+        series, item, x, y = best
+        self.cursor_point.setPos(view.mapSceneToView(item.mapToScene(QPointF(x, y))))
         self.cursor_point.show()
-        x, y = (10 ** coordinate if logarithmic else coordinate
-                for coordinate, logarithmic in zip((x, y), log_axes))
-        shown_x = display_decimal(f"{x:.6g}", self.decimal_separator)
-        shown_y = display_decimal(f"{y:.6g}", self.decimal_separator)
-        self.point_tooltip.show_reading(QCursor.pos(), label, f"x = {shown_x} · y = {shown_y}")
+        log_x, log_y = self._log_axes()
+        if self._coordinate_mode() or self._subtract_mean() or log_x or log_y:
+            x = 10 ** x if log_x else x
+            y = 10 ** y if log_y else y
+            shown_x = display_decimal(f"{x:.6g}", self.decimal_separator)
+            shown_y = display_decimal(f"{y:.6g}", self.decimal_separator)
+            reading = f"x = {shown_x} · y = {shown_y}"
+        else:
+            mode = self.scale_mode.currentData()
+            if mode == "reference":
+                y = y * series.scale_y + series.reference_y
+            elif mode == "normalized":
+                y = y / 1e16 / 1e308 if series.exponent < -323 else y * 10.0 ** series.exponent
+            unit = self.time_unit.currentText()
+            shown_time = display_decimal(f"{x:.4g}", self.decimal_separator)
+            shown_value = display_decimal(f"{y:.6g}", self.decimal_separator)
+            reading = f"{shown_time} {unit} · {shown_value} {series.unit}".rstrip()
+        self.point_tooltip.show_reading(QCursor.pos(), series.label, reading)
+
+    def _nearest_displayed_point(self, view, position):
+        """Find a rendered sample within ten pixels of the pointer."""
+        pixel_x, pixel_y = view.viewPixelSize()
+        if not pixel_x or not pixel_y:
+            return None
+        best = None
+        nearest = 10.0
+        bounds = view.sceneBoundingRect()
+        for series in reversed(self.series):
+            if not series.curve.isVisible():
+                continue
+            for segment in (series.curve, series.tail):
+                if segment is None or not segment.isVisible():
+                    continue
+                item = segment.curve if segment.curve.isVisible() else segment.scatter
+                if not item.isVisible():
+                    continue
+                x, y = item.getData()
+                if x is None or not x.size:
+                    continue
+                point = item.mapFromScene(position)
+                rect = item.mapRectFromScene(bounds)
+                on_screen = (x >= rect.left()) & (x <= rect.right()) & (y >= rect.top()) & (y <= rect.bottom())
+                distances = np.hypot((x - point.x()) / pixel_x, (y - point.y()) / pixel_y)
+                distances = np.where(on_screen & np.isfinite(distances), distances, np.inf)
+                index = int(distances.argmin())
+                if distances[index] < nearest:
+                    nearest = distances[index]
+                    best = series, item, float(x[index]), float(y[index])
+        return best

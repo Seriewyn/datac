@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 
 from acquisition.alarm_email import AlarmEmailJob, AlarmEmailSettings
 from acquisition.files import (
-    DEFAULT_MULTI_FILENAME, DEFAULT_MULTI_FOLDER, MULTI_FILENAME_KEY, MULTI_FOLDER_KEY,
+    CHANNEL_TIMESTAMPS_KEY, DEFAULT_MULTI_FILENAME, DEFAULT_MULTI_FOLDER, MULTI_FILENAME_KEY, MULTI_FOLDER_KEY,
     acquisition_filename, acquisition_name, acquisition_template,
 )
 from ui.appearance import action_icon, apply_theme
@@ -21,7 +21,7 @@ from localization import tr
 from ui.messages import MessageBox
 from preferences import (
     ALARM_EMAIL_DELAY_KEY, ALARMS_ENABLED_KEY, EXPORT_ALARMS_KEY, FONT_SIZE_KEY, MAX_FONT_SIZE,
-    GRAPH_SCALE_MODE_KEY, GRAPH_SCALE_MODES, MIN_FONT_SIZE, dialog_directory, graph_scale_mode, interface_font_size,
+    MIN_FONT_SIZE, dialog_directory, interface_font_size,
 )
 
 
@@ -65,9 +65,6 @@ class SettingsDialog(QDialog):
         font_row.addWidget(self.font_size, stretch=1)
         font_row.addWidget(font_value)
         form.addRow(font_label, font_row)
-        self.graph_scale = self._combo([(tr(label), mode) for label, mode in GRAPH_SCALE_MODES],
-                                      GRAPH_SCALE_MODE_KEY, graph_scale_mode(settings))
-        form.addRow(tr("Graph Y scale"), self.graph_scale)
         self._add_separator(form)
 
         folder_row = QWidget()
@@ -108,6 +105,10 @@ class SettingsDialog(QDialog):
         self.file_format = self._combo([("CSV (.csv)", "csv"), ("Excel (.xlsx)", "xlsx")],
                                        "acquisition/format", "csv")
         form.addRow(tr("File format"), self.file_format)
+        self.channel_timestamps = QCheckBox()
+        self.channel_timestamps.setChecked(settings.value(CHANNEL_TIMESTAMPS_KEY, False, type=bool))
+        form.addRow(tr("Timestamp each sensor"), self.channel_timestamps)
+        form.labelForField(self.channel_timestamps).setBuddy(self.channel_timestamps)
         self.preview = QLabel()
         self.preview.setTextFormat(Qt.TextFormat.PlainText)
         self.preview.setWordWrap(True)
@@ -163,8 +164,8 @@ class SettingsDialog(QDialog):
         self.advanced_email.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.advanced_email.setArrowType(Qt.ArrowType.RightArrow)
         self.advanced_email.setCheckable(True)
-        form.addRow(self.advanced_email)
-        form.setAlignment(self.advanced_email, Qt.AlignmentFlag.AlignLeft)
+        form.addRow(self.advanced_email, QWidget())
+        form.setAlignment(self.advanced_email, form.labelAlignment())
         self.email_options = QWidget()
         advanced_form = QFormLayout(self.email_options)
         advanced_form.setContentsMargins(0, 0, 0, 0)
@@ -343,12 +344,12 @@ class SettingsDialog(QDialog):
         self.settings.setValue("interface/language", self.language.currentData())
         self.settings.setValue("interface/theme", self.theme.currentData())
         self.settings.setValue(FONT_SIZE_KEY, self.font_size.value())
-        self.settings.setValue(GRAPH_SCALE_MODE_KEY, self.graph_scale.currentData())
         self.settings.setValue("acquisition/directory", str(Path(os.path.expanduser(folder)).absolute()))
         self.settings.setValue("acquisition/filename_template", self.template.text().strip())
         self.settings.setValue(MULTI_FOLDER_KEY, self.multi_folder.text().strip())
         self.settings.setValue(MULTI_FILENAME_KEY, self.multi_filename.text().strip())
         self.settings.setValue("acquisition/format", self.file_format.currentData())
+        self.settings.setValue(CHANNEL_TIMESTAMPS_KEY, self.channel_timestamps.isChecked())
         self.settings.setValue("clipboard/csv_separator", separator)
         self.settings.setValue(ALARMS_ENABLED_KEY, self.alarms_enabled.isChecked())
         self.settings.setValue(EXPORT_ALARMS_KEY, self.export_alarms.isChecked())

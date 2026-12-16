@@ -13,6 +13,7 @@ DATAC stands for **Data Acquisition**. It is a desktop application for configuri
 | Agilent / HP 34970A | <ul><li>RS-232, including via an FTDI Chipi-X10 USB-to-RS-232 adapter</li><li>GPIB</li></ul> | <ul><li>Serial driver</li><li>Compatible GPIB driver (not verified)</li></ul> | <ul><li>RS-232 with a compatible adapter can be tried.</li><li>GPIB is unverified.</li></ul> |
 | Keysight 34972A | <ul><li>USB</li><li>LAN</li><ul> | Keysight IO Libraries Suite | Keysight driver unavailable. PyVISA-py over LAN or USB is unverified. |
 | Keysight DAQ970A | <ul><li>USB </li><li>LAN</li><ul> | Keysight IO Libraries Suite | Keysight driver unavailable. PyVISA-py over LAN or USB is unverified. |
+| Anton Paar MKT 50 | RS-232, including via a compatible USB-to-RS-232 adapter | Serial driver and PyVISA-py | RS-232 with a compatible adapter. Hardware operation is unverified. |
 
 If your instrument is missing from this list, [open an issue](https://github.com/Seriewyn/datac/issues/new) to request support.
 
@@ -168,6 +169,8 @@ The Linux release provides a VISA driver for Linux. Keysight provides no macOS r
 To connect the 34970A over RS-232 from a computer without a serial port, use a USB-to-RS-232 adapter recognized by your operating system. For example, the Chipi-X10 connects to the computer over USB and provides a DB9 serial connector. [FTDI Chipi-X10 product page](https://ftdichip.com/products/chipi-x10/)
 
 GPIB requires a compatible driver for your GPIB adapter. For USB, your account needs access to the instrument. For LAN, check that the computer and instrument can reach one another.
+
+For the **Anton Paar MKT 50**, enable RS-232 on the instrument and start with **9600 baud, 8 data bits, no parity, 1 stop bit, and no flow control**. Use a straight-through RS-232 connection. Return to measuring mode before clicking **Detect** in DATAC. Its two temperature channels appear in **Sensors** and report values in °C.
 
 On Debian or Ubuntu, install the `python3-venv` package if Python cannot create the virtual environment. For RS-232 access on these distributions, add your account to the `dialout` group, then sign out and back in.
 

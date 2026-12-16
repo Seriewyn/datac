@@ -5,6 +5,7 @@ from pathlib import Path
 from pprint import pformat
 
 from acquisition.configuration import ALARM_STATUS_MARKER, DATA_SECONDS_PER_UNIT, save_text_atomically
+from acquisition.files import CHANNEL_DATE_MARKER
 
 
 def write_graph_script(path, recordings, options, *, timeline_start=None):
@@ -19,6 +20,7 @@ def write_graph_script(path, recordings, options, *, timeline_start=None):
         data_files.append((data_file, recording.source_rows, recording.columns))
     settings = {
         "ALARM_STATUS_MARKER": ALARM_STATUS_MARKER,
+        "CHANNEL_DATE_MARKER": CHANNEL_DATE_MARKER,
         "DATA_SECONDS_PER_UNIT": DATA_SECONDS_PER_UNIT,
         "DATA_FILES": data_files,
         "TIMELINE_START": timeline_start.isoformat() if timeline_start is not None else None,

@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
+import errno
+from math import isfinite
+import re
 from time import monotonic, sleep
 from typing import Callable, Mapping, Optional, TYPE_CHECKING
 
 import pyvisa
-from pyvisa import VisaIOError
+from pyvisa import VisaIOError, constants
 
 from instruments.serial_probe import FLOW_CONTROLS, SerialGuess, apply_serial_settings, probe_34970a_asrl_idn
 from localization import tr
@@ -74,6 +78,9 @@ class VisaDevice:
     - Provides write/query/read primitives and common config.
     - Subclasses implement model-specific behavior (reset, etc.).
     """
+
+    MIN_SCAN_INTERVAL = 0.0
+    DEFAULT_UNIT = ""
 
     def __init__(
         self,
@@ -395,7 +402,7 @@ class Agilent34970A(VisaDevice):
                     f"{range_command} {argument},{address}")
         return (f"CONF:{scpi_function} {argument},DEF,{address}",)
 
-    def prepare_scan(self, channels: list[ChannelSettings]) -> None:
+    def prepare_scan(self, channels: list[ChannelSettings], *, timestamps=False) -> None:
         """Validate the channels, configure their measurements and set up one triggered sweep."""
         scanned = {channel.spec.number for channel in channels}
         for channel in channels:
@@ -422,7 +429,10 @@ class Agilent34970A(VisaDevice):
         self.write(f"ROUT:SCAN (@{addresses})")
         self.write("TRIG:SOUR IMM")
         self.write("TRIG:COUN 1")
-        self.write("FORM:READ:TIME OFF")
+        self.scan_timestamps = timestamps
+        if timestamps:
+            self.write("FORM:READ:TIME:TYPE REL")
+        self.write("FORM:READ:TIME ON" if timestamps else "FORM:READ:TIME OFF")
         self.write("FORM:READ:UNIT OFF")
         self.write("FORM:READ:ALAR OFF")
         self.write("FORM:READ:CHAN OFF")
@@ -459,16 +469,23 @@ class Agilent34970A(VisaDevice):
         """Abort instrument activity at the end of the session."""
         self.write("ABOR")
 
-    def read_scan(self, expected_count: int, interrupted: Callable[[], bool]) -> list[float] | None:
+    def read_scan(self, expected_count: int, interrupted: Callable[[], bool]) -> tuple[list[float], list[float] | None] | None:
         """Poll the reading count and fetch one sweep unless interrupted or timed out."""
         deadline = monotonic() + 30
         while not interrupted():
             if int(self.query("DATA:POIN?")) >= expected_count:
                 values = [float(value) for value in self.query("FETCh?").split(",")]
-                if len(values) != expected_count:
+                fields = 2 if self.scan_timestamps else 1
+                if len(values) != expected_count * fields:
                     raise ValueError(tr("Expected {count} readings, received {actual}.",
-                                        count=expected_count, actual=len(values)))
-                return values
+                                        count=expected_count, actual=len(values) // fields))
+                if not self.scan_timestamps:
+                    return values, None
+                offsets = values[1::2]
+                if (any(not isfinite(offset) or offset < 0 for offset in offsets)
+                        or any(left > right for left, right in zip(offsets, offsets[1:]))):
+                    raise ValueError(tr("The instrument returned invalid reading timestamps."))
+                return values[::2], offsets
             if monotonic() >= deadline:
                 raise TimeoutError(tr("{model} did not complete the scan within 30 seconds.", model=self.MODEL))
             sleep(0.05)
@@ -486,7 +503,7 @@ class Keysight34972A(Agilent34970A):
         """Accept VISA USB and TCP/IP resources for this model."""
         return resource_name.upper().startswith(("USB", "TCPIP"))
 
-    def prepare_scan(self, channels: list[ChannelSettings]) -> None:
+    def prepare_scan(self, channels: list[ChannelSettings], *, timestamps=False) -> None:
         """Check saved channels against installed modules before applying the shared scan sequence."""
         modules = {}
         for channel in channels:
@@ -502,7 +519,7 @@ class Keysight34972A(Agilent34970A):
                     or channel.measurement_range not in self.measurement_ranges(channel.function, module)):
                 raise ValueError(tr("Channel {channel} does not match the installed module ({module}).",
                                     channel=number, module=module or "—"))
-        super().prepare_scan(channels)
+        super().prepare_scan(channels, timestamps=timestamps)
 
 
 class KeysightDAQ970A(Keysight34972A):
@@ -581,12 +598,168 @@ class KeysightDAQ970A(Keysight34972A):
         return super().channel_commands(channel)
 
 
+class MKT50(VisaDevice):
+    """Read both Pt100 channels from the Anton Paar MKT 50 over RS-232."""
+
+    MODEL = "MKT50"
+    DEFAULT_UNIT = "°C"
+    MIN_SCAN_INTERVAL = 1.44
+    SERIAL_DEFAULT = SerialGuess(9600, 8, constants.Parity.none, flow_control=constants.ControlFlow.none)
+    UI_CONFIG = [
+        {"key": "baudrate", "label": "Baudrate",
+         "choices": [1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200], "default": 9600},
+        {"key": "data_bits", "label": "Data Bits", "choices": [7, 8], "default": 8},
+        {"key": "parity", "label": "Parity", "choices": ["None", "Even", "Odd"], "default": "None"},
+        {"key": "stop_bits", "label": "Stop bits", "choices": ["1", "2"], "default": "1"},
+        {"key": "flow_control", "label": "Flow control", "choices": ["None"], "default": "None"},
+    ]
+
+    def __init__(self, rm, resource_name, idn=None, *, timeout_ms=2000,
+                 read_termination="\r\n", write_termination="\r", serial_settings=None):
+        # Discovery also supplies its generic VISA terminators. This protocol has fixed ones.
+        super().__init__(rm, resource_name, idn, timeout_ms=timeout_ms,
+                         read_termination="\r\n", write_termination="\r",
+                         serial_settings=serial_settings or self.SERIAL_DEFAULT)
+
+    @classmethod
+    def serial_settings_from_config(cls, settings, fallback=None):
+        return SerialGuess.from_config({**settings, "flow_control": "None"}, fallback or cls.SERIAL_DEFAULT)
+
+    @classmethod
+    def supports_resource(cls, resource_name):
+        return resource_name.upper().startswith("ASRL")
+
+    @classmethod
+    def channel_functions(cls, number, module):
+        return ("Temperature",) if number in (1, 2) else ()
+
+    def scan_channels(self):
+        return tuple(ChannelSpec(number, self.channel_functions(number, ""), "", self.MODEL)
+                     for number in (1, 2)), ()
+
+    def _read_reply(self, command, line_count, check_header):
+        """Read a documented reply within one deadline for the whole block."""
+        self.write(command)
+        deadline = monotonic() + self.timeout_ms / 1000
+        lines = []
+        try:
+            for _ in range(line_count):
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(tr("The MKT 50 response was incomplete."))
+                self._inst.timeout = max(1, int(remaining * 1000))
+                line = self._inst.read().strip()
+                if not lines:
+                    check_header(line)
+                lines.append(line)
+        finally:
+            self._inst.timeout = self.timeout_ms
+        return lines
+
+    def identify(self):
+        def check_header(line):
+            if not re.fullmatch(r"MKT[ -]?50\s+Status", line, re.IGNORECASE):
+                raise OSError(tr("The serial port did not return an MKT 50 status response."))
+
+        lines = self._read_reply("GET STATUS", 5, check_header)
+        serial = next((line.partition(":")[2].strip() for line in lines if line.upper().startswith("S/N:")), "")
+        if not serial:
+            raise OSError(tr("The MKT 50 status response has no serial number."))
+        self.idn = IDN("Anton Paar", self.MODEL, serial, "")
+        return self.idn
+
+    def probe_serial_settings(self, preferred, cancelled):
+        """Try saved settings and the two common baud rates for this instrument."""
+        configurations = [self.SERIAL_DEFAULT, self.serial_settings_from_config({"baudrate": 115200})]
+        if preferred is not None:
+            configurations.insert(0, self.serial_settings_from_config({}, preferred))
+        for settings in dict.fromkeys(configurations):
+            if cancelled():
+                break
+            try:
+                with MKT50(self.rm, self.resource_name, timeout_ms=min(500, self.timeout_ms),
+                           serial_settings=settings) as probe:
+                    return probe.identify(), settings
+            except OSError as exc:
+                if exc.errno in (errno.EACCES, errno.EPERM):
+                    raise PermissionError(exc.errno, exc.strerror or str(exc), self.resource_name) from exc
+            except (VisaIOError, ValueError):
+                continue
+        return None, None
+
+    def prepare_scan(self, channels, *, timestamps=False):
+        """Select which values to keep from the read-only, two-channel reply."""
+        if any(channel.function not in self.channel_functions(channel.spec.number, "") for channel in channels):
+            raise ValueError(tr("The MKT 50 only supports temperature on channels 1 and 2."))
+        self.scan_numbers = [channel.spec.number for channel in channels]
+        self.scan_timestamps = timestamps
+
+    def start_scan(self):
+        """The instrument measures continuously and GET DATA retrieves its latest readings."""
+
+    def pause_scan(self):
+        """Pause requests on the DATAC side."""
+
+    def stop_scan(self):
+        """End requests on the DATAC side."""
+
+    @staticmethod
+    def _temperature(payload):
+        if payload.casefold() == "not valid":
+            return float("nan")
+        try:
+            reading, unit = payload.split()
+            value = float(reading)
+            unit = unit.upper().lstrip("°*")
+            if isfinite(value):
+                if unit == "C":
+                    return value
+                if unit == "K":
+                    return value - 273.15
+                if unit == "F":
+                    return (value - 32) * 5 / 9
+        except ValueError:
+            pass
+        raise ValueError(tr("The MKT 50 returned an invalid temperature field."))
+
+    def read_scan(self, expected_count, interrupted):
+        if interrupted():
+            return None
+
+        def check_header(line):
+            try:
+                datetime.strptime(line, "%d.%m.%y %H:%M:%S")
+            except ValueError as exc:
+                raise ValueError(tr("The MKT 50 did not return measurements. Check that it is in measuring mode.")) from exc
+
+        lines = self._read_reply("GET DATA", 7, check_header)
+        if interrupted():
+            return None
+        fields = {}
+        for line in lines[1:]:
+            key, separator, payload = line.partition("=")
+            key = key.strip().upper()
+            if separator and key in ("T1", "T2"):
+                if key in fields:
+                    raise ValueError(tr("The MKT 50 returned duplicate temperature fields."))
+                fields[key] = self._temperature(payload.strip())
+        if len(fields) != 2 or len(self.scan_numbers) != expected_count:
+            raise ValueError(tr("The MKT 50 response was incomplete."))
+        values = [fields[f"T{number}"] for number in self.scan_numbers]
+        # GET DATA supplies one timestamp for both channels.
+        return values, [0.0] * len(values) if self.scan_timestamps else None
+
+    def reset(self):
+        """The read-only driver does not send reset commands."""
+        raise NotImplementedError(tr("The MKT 50 driver only supports reading measurements."))
+
+
 # ---------------------------
 # Device factory
 # ---------------------------
 
 SCAN_DRIVERS = {
-    driver.MODEL: driver for driver in (Agilent34970A, Keysight34972A, KeysightDAQ970A)
+    driver.MODEL: driver for driver in (Agilent34970A, Keysight34972A, KeysightDAQ970A, MKT50)
 }
 
 
@@ -595,7 +768,7 @@ def device_class_for_model(model: str) -> type[VisaDevice]:
     return SCAN_DRIVERS.get(model.upper(), VisaDevice)
 
 
-def scan_device(instrument: InstrumentSettings) -> Agilent34970A:
+def scan_device(instrument: InstrumentSettings) -> VisaDevice:
     """Create a scanner for a saved VISA resource with serial settings only when applicable."""
     driver = device_class_for_model(instrument.model)
     if not driver.supports_resource(instrument.port):
@@ -604,7 +777,7 @@ def scan_device(instrument: InstrumentSettings) -> Agilent34970A:
     settings = None
     if instrument.port.upper().startswith("ASRL"):
         settings = driver.serial_settings_from_config(instrument.serial)
-    backend = "@py" if instrument.port.upper().startswith("ASRL/") else ""
+    backend = "@py" if driver is MKT50 or instrument.port.upper().startswith("ASRL/") else ""
     return driver(pyvisa.ResourceManager(backend), instrument.port,
                   timeout_ms=2_000, serial_settings=settings)
 

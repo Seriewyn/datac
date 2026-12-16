@@ -235,7 +235,7 @@ def read_configuration_stream(source):
             driver = device_class_for_model(model)
             functions = driver.channel_functions(address, module)
             if driver is not VisaDevice:
-                if function == "Temperature":
+                if function == "Temperature" and function not in functions:
                     function = "Thermocouple"
                 if measure_range == "Auto" and function in ("Thermocouple", "Digital Input", "Totalizer"):
                     measure_range = driver.measurement_ranges(function, module)[0]

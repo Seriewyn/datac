@@ -1,7 +1,8 @@
 """Run and record an acquisition independently of the Qt tab that controls it."""
 
 from contextlib import ExitStack
-from datetime import datetime
+from datetime import datetime, timedelta
+from math import isfinite
 from threading import Condition, Event, Lock, TIMEOUT_MAX
 from time import monotonic
 
@@ -191,18 +192,23 @@ class ScanWorker(QThread):
             )
         return scans
 
-    def _read_sweep(self, scans):
+    def _read_sweep(self, scans, started):
         """Collect one reading per checked channel and apply its saved coefficients."""
         values = []
+        offsets = [] if self.acquisition.channel_timestamps else None
         for device, channels in scans:
             if self.interrupted():
                 return None
+            scan_started = monotonic() if offsets is not None else started
             device.start_scan()
-            readings = device.read_scan(len(channels), self.interrupted)
-            if readings is None:
+            result = device.read_scan(len(channels), self.interrupted)
+            if result is None:
                 return None
+            readings, channel_offsets = result
+            if offsets is not None:
+                offsets.extend(scan_started - started + offset for offset in channel_offsets)
             for channel, value in zip(channels, readings):
-                if channel.scale:
+                if channel.scale and isfinite(value):
                     if channel.custom_formula:
                         source = channel.custom_formula
                         try:
@@ -216,7 +222,7 @@ class ScanWorker(QThread):
                         a, b, c = map(float, channel.coefficients)
                         value = (c * value + b) * value + a
                 values.append(value)
-        return values
+        return values, offsets
 
     def take_readings(self):
         """Drain recorded samples after a coalesced notification."""
@@ -235,6 +241,7 @@ class ScanWorker(QThread):
     def _record_sweeps(self, scans, recorder):
         """Record complete sweeps until the deadline or cancellation, allowing pauses."""
         deadline = monotonic() + self.duration
+        interval = max(self.interval, max((device.MIN_SCAN_INTERVAL for device, _ in scans), default=0))
         first_reading_at = None
         elapsed_offset = 0.0
         next_publish = monotonic()
@@ -264,18 +271,26 @@ class ScanWorker(QThread):
                     continue
                 started = monotonic()
                 timestamp = datetime.now()
-                values = self._read_sweep(scans)
-                if values is None or self.interrupted():
+                sweep = self._read_sweep(scans, started)
+                if sweep is None or self.interrupted():
                     continue
+                values, offsets = sweep
+                measured_at = started
+                if offsets is not None:
+                    first_offset = offsets[0]
+                    timestamp += timedelta(seconds=first_offset)
+                    measured_at += first_offset
+                    offsets = [offset - first_offset for offset in offsets]
                 if first_reading_at is None:
-                    first_reading_at = started
+                    first_reading_at = measured_at
                     if self.continuation:
                         gap = (timestamp - self.continuation.timestamp).total_seconds()
                         elapsed_offset = self.continuation.minutes + max(gap, 0.001) / 60
-                minutes = elapsed_offset + (started - first_reading_at) / 60
+                minutes = elapsed_offset + (measured_at - first_reading_at) / 60
                 codes = [alarm_code(value, *limit) for value, limit in zip(values, limits)] if check_alarms else None
-                recorder.write(timestamp, minutes, values, codes if self.acquisition.export_alarms else None)
-                pending.append(AcquisitionSample(timestamp, minutes, values, codes, after_pause=after_pause))
+                recorder.write(timestamp, minutes, values, codes if self.acquisition.export_alarms else None,
+                               channel_offsets=offsets)
+                pending.append(AcquisitionSample(timestamp, minutes, values, codes, after_pause, offsets))
                 after_pause = False
                 if any(codes[row] for row in stop_rows):
                     break
@@ -283,7 +298,7 @@ class ScanWorker(QThread):
                 if recorded_at >= next_publish or len(pending) >= MAX_READINGS_BATCH:
                     publish()
                     next_publish = recorded_at + READINGS_INTERVAL
-                self._wait(min(started + self.interval, deadline) - recorded_at)
+                self._wait(min(started + interval, deadline) - recorded_at)
         finally:
             publish()
 
@@ -305,7 +320,7 @@ class ScanWorker(QThread):
                         return
                     stack.callback(device.stop_scan)
                     try:
-                        device.prepare_scan(channels)
+                        device.prepare_scan(channels, timestamps=self.acquisition.channel_timestamps)
                     except Exception as exc:
                         raise ValueError(tr("Could not configure {port}: {error}",
                                             port=device.resource_name, error=exc)) from exc
@@ -315,6 +330,7 @@ class ScanWorker(QThread):
                     self.path, self.acquisition.instruments, self.acquisition.columns,
                     self.replace_existing, continuation=self.continuation,
                     export_alarms=self.acquisition.export_alarms,
+                    channel_timestamps=self.acquisition.channel_timestamps,
                 ))
                 self._record_sweeps(scans, recorder)
             self.recording_completed.emit(str(self.path))

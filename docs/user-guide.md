@@ -49,9 +49,11 @@ With several instruments selected, DATAC writes one file per instrument. Each fi
 
 DATAC writes CSV readings as they arrive, with a semicolon between fields, elapsed time in seconds, and a decimal point. Acquisition files use the device header with the `Serial number` column. With XLSX selected, it writes to a temporary CSV journal during the run and creates the workbook when the acquisition ends.
 
+Enable **Settings → Timestamp each sensor** to write a **Date** column before each sensor’s readings in new CSV and XLSX acquisitions. Each sensor can also have an **Alarm** column. The graph places each point using the timestamp for its own channel.
+
 When you click **Play**, DATAC can resume the last acquisition it ran if it contains usable files for all instruments about to scan and the settings still match. Choose **No** in the confirmation to start new files.
 
-To append measurements to files you have opened, choose **File → Continue in loaded files**, then select one instrument or **All loaded instruments**.
+Changing the per-sensor timestamp or alarm columns starts a new file.
 
 ### Configure channel alarms
 
@@ -60,7 +62,7 @@ To append measurements to files you have opened, choose **File → Continue in l
 3. Select any combination of **Beep**, **Email** and **Stop** for the channel. To use **Email**, first configure and test an address in **Settings**.
 4. Start the acquisition in **Scan and Data**. The **Alarm** column shows active violations, and the most recent alarm remains visible after readings return within limits. **Stop** saves the scan that triggered the alarm before ending the acquisition.
 
-Enter limits in the channel's displayed units after scaling, including any custom formula. For example, if a voltage channel is scaled to pressure in kPa, a **Maximum** of `250` triggers when the scaled reading exceeds 250 kPa. The time plot marks out-of-range points and line segments in red with a dark red outline. Toggle this display with **Graph → Options → General → Show alarm markers**.
+Enter limits in the channel's displayed units after scaling, including any custom formula. For example, if a voltage channel is scaled to pressure in kPa, a **Maximum** of `250` triggers when the scaled reading exceeds 250 kPa. The time plot marks out-of-range points and line segments in red with a dark red outline. Toggle this display with **Graph → Options → Appearance → Show alarm markers**.
 
 To include alarm states in CSV and XLSX, enable **Settings → Include alarms in exports**. DATAC adds an **Alarm** column after each measurement channel with codes `0` for no alarm, `1` below the minimum, and `2` above the maximum. Thresholds and actions are saved with the channel configuration. Loading a file with alarms restores the applicable settings and displays past alarm states.
 
@@ -94,7 +96,7 @@ Open **Graph** to see the series for the scanned channels. Use **Show** to hide 
 
 Select multiple cells in **Marker** or **Linestyle** to apply a dropdown choice to all selected cells in that column. These columns support CSV copy and paste. Delete or Backspace restores the default circle marker or solid line.
 
-Under **Graph → Options → General → Time window**, choose **Manual** and a duration. The axis has room for incoming measurements and shifts by the selected duration when they reach its right edge. Pan or zoom to inspect earlier measurements. **Reset plot view** resumes automatic following.
+Under **Graph → Options → Axes → Time window**, choose **Manual** and a duration. The time axis spans exactly that duration. During acquisition, it advances by half a window when measurements reach the right edge. Pan or zoom to inspect earlier measurements. **Reset plot view** resumes automatic following.
 
 On the time plot, DATAC adjusts the displayed detail to the view. The overview keeps the minima and maxima of groups of points. Zoom in to see individual readings. During acquisition, automatic axes grow in steps. DATAC records every measurement.
 
@@ -107,8 +109,6 @@ Under **Graph Y scale**, **Normalized** displays each curve divided by a power o
 Use **Aspect ratio** to set the width-to-height ratio of the plot area in DATAC and in image and Python exports. **Auto** fills the available space. Axis labels and the legend sit outside the plot area.
 
 DATAC draws representative samples when the graph is dense, retaining extrema and data gaps. Zoom in to inspect the individual measurements. This display optimization leaves the acquisition file and exports intact.
-
-In the graph context menu, **Average** calculates a point-by-point average of the visible curves. The average updates when you change which curves are shown or when new measurements arrive.
 
 The image and Python export dialogs open in the acquisition folder by default.
 

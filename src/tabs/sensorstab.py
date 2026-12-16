@@ -66,6 +66,7 @@ ALARM_EMAIL_COLUMN = 14
 BOOLEAN_COLUMNS = (2, 6, *ALARM_ACTION_COLUMNS)
 FUNCTION_COLUMN = 3
 RANGE_COLUMN = 4
+UNIT_COLUMN = 5
 COEFFICIENT_COLUMNS = range(7, 10)
 FORMULA_COLUMN = 10
 ALARM_COLUMNS = (11, 12)
@@ -446,6 +447,8 @@ class ChannelTable(QTableWidget):
                 function = self.value(row, FUNCTION_COLUMN)
             ranges = measurement_ranges(function, self.channels[row - 2])
             return "Type T" if function == "Thermocouple" and "Type T" in ranges else ranges[0]
+        if column == UNIT_COLUMN:
+            return device_class_for_model(self.channels[row - 2].instrument_model).DEFAULT_UNIT
         if column in BOOLEAN_COLUMNS or column in COEFFICIENT_COLUMNS:
             return "0"
         return ""

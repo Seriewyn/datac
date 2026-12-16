@@ -2,7 +2,7 @@
 
 import csv
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 import errno
 from io import StringIO, TextIOWrapper
 from math import isfinite
@@ -29,6 +29,8 @@ MULTI_FOLDER_KEY = "acquisition/multi_folder_template"
 MULTI_FILENAME_KEY = "acquisition/multi_filename_template"
 DEFAULT_MULTI_FOLDER = "%A%M%d-%h-%m-%s_acquisition"
 DEFAULT_MULTI_FILENAME = "%c_data"
+CHANNEL_TIMESTAMPS_KEY = "acquisition/channel_timestamps"
+CHANNEL_DATE_MARKER = ("DATAC per-channel timestamps",)
 LAST_ACQUISITION_KEY = "acquisition/last_completed_acquisition"
 EXPORT_TIMESTAMP_FORMAT = "%Y%m%d-%H-%M-%S"
 DATE_CODES = {"d": "%d", "M": "%m", "A": "%Y", "a": "%y",
@@ -44,6 +46,7 @@ class AcquisitionSample:
     values: list[float]
     alarm_codes: list[int] | None = None
     after_pause: bool = False
+    channel_offsets: list[float] | None = None  # Seconds relative to the first reading.
 
 
 @dataclass
@@ -59,6 +62,7 @@ class AcquisitionData:
     source_seconds_per_unit: int = 1
     export_alarms: bool = False
     delimiter: str = CSV_SEPARATOR
+    channel_timestamps: bool = False
 
     def set_source(self, path, *, seconds_per_unit):
         self.source = Path(path).absolute()
@@ -113,6 +117,7 @@ class RecordingContinuation:
     minutes: float
     export_alarms: bool = False
     delimiter: str = CSV_SEPARATOR
+    channel_timestamps: bool = False
 
     @classmethod
     def from_acquisition(cls, recorded):
@@ -127,7 +132,8 @@ class RecordingContinuation:
             return None
         last = recorded.samples[-1]
         return cls(recorded.source_stamp, recorded.source_seconds_per_unit,
-                   last.timestamp, last.minutes, recorded.export_alarms, recorded.delimiter)
+                   last.timestamp, last.minutes, recorded.export_alarms, recorded.delimiter,
+                   recorded.channel_timestamps)
 
 
 def acquisition_template(settings):
@@ -252,7 +258,7 @@ def acquisition_snapshot(instruments: list[InstrumentSettings],
            for saved in recorded.instruments if scanned_channels(saved)):
         return AcquisitionData(instruments)
     return AcquisitionData(ordered, columns=recorded.columns, samples=recorded.samples,
-                           export_alarms=recorded.export_alarms)
+                           export_alarms=recorded.export_alarms, channel_timestamps=recorded.channel_timestamps)
 
 
 def _read_acquisition_rows(rows, *, xlsx=False):
@@ -262,13 +268,25 @@ def _read_acquisition_rows(rows, *, xlsx=False):
     columns = None
     export_alarms = False
     configuration_width = 0
+    channel_timestamps = False
     for row in rows:
         if tuple(row[:1]) == ALARM_STATUS_MARKER:
             if len(row) < 2 or str(row[1]) not in ("0", "1"):
                 raise ValueError(tr("Invalid alarm status columns."))
             export_alarms = str(row[1]) == "1"
             continue
+        if tuple(row) == CHANNEL_DATE_MARKER:
+            channel_timestamps = True
+            continue
         header = tuple(row[:2])
+        if channel_timestamps:
+            stride = 3 if export_alarms else 2
+            if (not row or len(row) % stride or any(label != "Date" for label in row[::stride])
+                    or (export_alarms and any(label != ALARM_STATUS_HEADER for label in row[2::stride]))):
+                raise ValueError(tr("Invalid per-channel timestamp columns."))
+            columns = tuple(row[1::stride])
+            seconds_per_unit = 1
+            break
         if header in DATA_SECONDS_PER_UNIT:
             columns = tuple(row[2:])
             if export_alarms:
@@ -288,7 +306,8 @@ def _read_acquisition_rows(rows, *, xlsx=False):
         writer.writerow(row)
     prefix.seek(0)
     instruments, has_channels = read_configuration_stream(prefix)
-    data = AcquisitionData(instruments, has_channels, columns, export_alarms=export_alarms)
+    data = AcquisitionData(instruments, has_channels, columns, export_alarms=export_alarms,
+                           channel_timestamps=channel_timestamps)
     if columns is None:
         return data
     data.source_seconds_per_unit = seconds_per_unit
@@ -305,26 +324,44 @@ def _read_acquisition_rows(rows, *, xlsx=False):
         if not any(value is not None and value != "" for value in row):
             continue
         try:
-            if len(row) != len(columns) * (2 if export_alarms else 1) + 2:
-                raise ValueError()
-            timestamp = row[0] if isinstance(row[0], datetime) else datetime.strptime(row[0], ABSOLUTE_TIME_FORMAT)
-            elapsed = float(str(row[1]).replace(",", "."))
-            if not isfinite(elapsed) or elapsed < 0:
-                raise ValueError()
-            minutes = elapsed * (seconds_per_unit / 60)
-            readings = row[2::2] if export_alarms else row[2:]
+            offsets = None
+            if channel_timestamps:
+                if len(row) != len(columns) * stride:
+                    raise ValueError()
+                dates = [_read_timestamp(value) for value in row[::stride]]
+                timestamp = dates[0]
+                origin = data.samples[0].timestamp if data.samples else timestamp
+                minutes = (timestamp - origin).total_seconds() / 60
+                offsets = [(date - timestamp).total_seconds() for date in dates]
+                if any(offset < 0 for offset in offsets):
+                    raise ValueError()
+                readings = row[1::stride]
+                raw_codes = row[2::stride] if export_alarms else None
+            else:
+                if len(row) != len(columns) * (2 if export_alarms else 1) + 2:
+                    raise ValueError()
+                timestamp = _read_timestamp(row[0])
+                elapsed = float(str(row[1]).replace(",", "."))
+                if not isfinite(elapsed) or elapsed < 0:
+                    raise ValueError()
+                minutes = elapsed * (seconds_per_unit / 60)
+                readings = row[2::2] if export_alarms else row[2:]
+                raw_codes = row[3::2] if export_alarms else None
             values = [float(str(value).replace(",", ".")) if value not in (None, "") else float("nan")
                       for value in readings]
             codes = None
-            if export_alarms:
-                raw_codes = row[3::2]
+            if raw_codes is not None:
                 if any(str(code) not in ("0", "1", "2") for code in raw_codes):
-                    raise ValueError
+                    raise ValueError()
                 codes = [int(code) for code in raw_codes]
-            data.samples.append(AcquisitionSample(timestamp, minutes, values, codes))
+            data.samples.append(AcquisitionSample(timestamp, minutes, values, codes, channel_offsets=offsets))
         except (ValueError, TypeError) as exc:
             raise ValueError(tr("Invalid acquisition data row {row}.", row=number)) from exc
     return data
+
+
+def _read_timestamp(value):
+    return value if isinstance(value, datetime) else datetime.strptime(value, ABSOLUTE_TIME_FORMAT)
 
 
 def read_acquisition(path):
@@ -395,11 +432,13 @@ def acquisition_parts(recording):
         columns = recording.columns[offset:stop] if recording.columns is not None and stop > offset else None
         samples = [
             AcquisitionSample(sample.timestamp, sample.minutes, sample.values[offset:stop],
-                              sample.alarm_codes[offset:stop] if sample.alarm_codes is not None else None)
+                              sample.alarm_codes[offset:stop] if sample.alarm_codes is not None else None,
+                              sample.after_pause,
+                              sample.channel_offsets[offset:stop] if sample.channel_offsets is not None else None)
             for sample in recording.samples
         ] if columns is not None else []
         parts.append(AcquisitionData([instrument], recording.has_channels, columns, samples,
-                                     export_alarms=recording.export_alarms))
+                                     export_alarms=recording.export_alarms, channel_timestamps=recording.channel_timestamps))
         offset = stop
     return parts
 
@@ -450,6 +489,35 @@ def _measurement_columns(names, export_alarms):
     return tuple(field for name in names for field in (name, ALARM_STATUS_HEADER))
 
 
+def _measurement_headers(names, export_alarms, channel_timestamps, time_columns):
+    if channel_timestamps:
+        yield CHANNEL_DATE_MARKER
+        yield tuple(field for name in names
+                    for field in ("Date", *_measurement_columns((name,), export_alarms)))
+    else:
+        yield (*time_columns, *_measurement_columns(names, export_alarms))
+
+
+def _channel_date_sample(sample, codes):
+    if sample.channel_offsets is None or len(sample.channel_offsets) != len(sample.values):
+        raise ValueError(tr("Per-channel timestamps are missing from the readings."))
+    row = []
+    for index, (value, offset) in enumerate(zip(sample.values, sample.channel_offsets)):
+        date = sample.timestamp + timedelta(seconds=offset)
+        row.extend((date.strftime(ABSOLUTE_TIME_FORMAT), value))
+        if codes is not None:
+            row.append(codes[index])
+    return row
+
+
+def _xlsx_channel_date_sample(row, export_alarms):
+    stride = 3 if export_alarms else 2
+    result = []
+    for index in range(0, len(row), stride):
+        result.extend(_xlsx_sample(row[index], row[index + 1:index + stride]))
+    return result
+
+
 def _measurement_values(sample, codes):
     if codes is None:
         return sample.values
@@ -482,14 +550,17 @@ def write_acquisition_copy(path, data, replace_existing):
             if data.export_alarms:
                 limits = [channel.alarm_limits() for instrument in data.instruments
                           for channel in scanned_channels(instrument)]
-            yield (*time_columns, *_measurement_columns(data.columns, data.export_alarms))
+            yield from _measurement_headers(data.columns, data.export_alarms, data.channel_timestamps, time_columns)
             for sample in data.samples:
                 codes = None
                 if data.export_alarms:
                     codes = sample.alarm_codes
                     if codes is None:
                         codes = [alarm_code(value, *limits_) for value, limits_ in zip(sample.values, limits)]
-                if xlsx:
+                if data.channel_timestamps:
+                    row = _channel_date_sample(sample, codes)
+                    yield _xlsx_channel_date_sample(row, data.export_alarms) if xlsx else row
+                elif xlsx:
                     yield _xlsx_sample(sample.timestamp.strftime(ABSOLUTE_TIME_FORMAT)[:-3],
                                        (sample.minutes, *_measurement_values(sample, codes)))
                 else:
@@ -515,14 +586,17 @@ class RecordingError(OSError):
 
 class AcquisitionRecorder:
     """Stream each sweep to CSV and publish an XLSX workbook from a journal at the end."""
-    def __init__(self, path, instruments, names, replace_existing, *, continuation=None, export_alarms=False):
+    def __init__(self, path, instruments, names, replace_existing, *, continuation=None, export_alarms=False,
+                 channel_timestamps=False):
         """Store the target path and file headers before opening the stream."""
         self.path = path
         self.xlsx = path.suffix.casefold() == ".xlsx"
         self.replace_existing = replace_existing
         self.continuation = continuation
         self.prefix = [*configuration_rows(instruments, export_alarms=export_alarms), ()]
-        self.prefix.append((*CSV_DATA_COLUMNS, *_measurement_columns(names, export_alarms)))
+        self.channel_timestamps = channel_timestamps
+        self.export_alarms = export_alarms
+        self.prefix.extend(_measurement_headers(names, export_alarms, channel_timestamps, CSV_DATA_COLUMNS))
         self.stream = None
         self.journal = None
         self.needs_newline = False
@@ -536,6 +610,9 @@ class AcquisitionRecorder:
             if not self.lock.tryLock(0):
                 raise OSError(tr("The acquisition file is already in use."))
             if self.continuation:
+                if (self.channel_timestamps != self.continuation.channel_timestamps
+                        or self.export_alarms != self.continuation.export_alarms):
+                    raise OSError(tr("The recording options do not match the columns in the existing file."))
                 self._verify_source()
             if self.xlsx:
                 self.stream = NamedTemporaryFile(
@@ -570,15 +647,17 @@ class AcquisitionRecorder:
             raise self._error(exc) from exc
         return self
 
-    def write(self, timestamp, relative_minutes, values, codes=None):
+    def write(self, timestamp, relative_minutes, values, codes=None, *, channel_offsets=None):
         """Write and flush one sweep in the configured channel order."""
         try:
             if self.needs_newline:
                 self.stream.write("\n")
                 self.needs_newline = False
             time_unit = self.continuation.seconds_per_unit if self.continuation and not self.xlsx else 1
-            self.writer.writerow(_csv_sample(AcquisitionSample(timestamp, relative_minutes, values),
-                                            time_unit, codes))
+            sample = AcquisitionSample(timestamp, relative_minutes, values, channel_offsets=channel_offsets)
+            row = (_channel_date_sample(sample, codes) if self.channel_timestamps
+                   else _csv_sample(sample, time_unit, codes))
+            self.writer.writerow(row)
             self.stream.flush()
             self.wrote_samples = True
         except OSError as exc:
@@ -617,13 +696,8 @@ class AcquisitionRecorder:
         def rows():
             """Yield saved headers and convert each journal reading to an Excel cell value."""
             yield from self.prefix[:-1]
-            yield (*XLSX_DATA_COLUMNS, *self.prefix[-1][2:])
-            with self.journal.open(encoding="utf-8", newline="") as stream:
-                reader = csv.reader(stream, delimiter=CSV_SEPARATOR)
-                for _ in self.prefix:
-                    next(reader)
-                for absolute, seconds, *values in reader:
-                    yield _xlsx_sample(absolute, (float(seconds) / 60, *values))
+            yield self.prefix[-1] if self.channel_timestamps else (*XLSX_DATA_COLUMNS, *self.prefix[-1][2:])
+            yield from self._workbook_journal_rows(60)
 
         _write_workbook(self.path, rows(), self.replace_existing)
         self.journal.unlink()
@@ -638,19 +712,26 @@ class AcquisitionRecorder:
             temporary = Path(stream.name)
         try:
             sheet = workbook["Datac"]
-            with self.journal.open(encoding="utf-8", newline="") as stream:
-                reader = csv.reader(stream, delimiter=CSV_SEPARATOR)
-                for _ in self.prefix:
-                    next(reader)
-                for absolute, seconds, *values in reader:
-                    elapsed = float(seconds) / self.continuation.seconds_per_unit
-                    sheet.append(_xlsx_sample(absolute, (elapsed, *values)))
+            for row in self._workbook_journal_rows(self.continuation.seconds_per_unit):
+                sheet.append(row)
             workbook.save(temporary)
             self._verify_source()
             _publish_file(temporary, self.path, replace_existing=True)
         finally:
             workbook.close()
             temporary.unlink(missing_ok=True)
+
+    def _workbook_journal_rows(self, seconds_per_unit):
+        with self.journal.open(encoding="utf-8", newline="") as stream:
+            reader = csv.reader(stream, delimiter=CSV_SEPARATOR)
+            for _ in self.prefix:
+                next(reader)
+            for row in reader:
+                if self.channel_timestamps:
+                    yield _xlsx_channel_date_sample(row, self.export_alarms)
+                else:
+                    absolute, seconds, *values = row
+                    yield _xlsx_sample(absolute, (float(seconds) / seconds_per_unit, *values))
 
 
 def _write_workbook(path, rows, replace_existing):

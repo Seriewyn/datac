@@ -8,11 +8,12 @@
 
 DATAC, pour **Data Acquisition**, est une application de bureau qui permet de configurer des instruments de laboratoire, d’enregistrer leurs mesures et de les tracer en temps réel. Elle enregistre les acquisitions aux formats CSV et XLSX et exporte des figures ou des scripts Python autonomes pour reproduire les graphiques.
 
-| Centrale | Connexion | Pilote sous Windows et Linux | Compatibilité macOS dans DATAC |
+| Instrument | Connexion | Pilote sous Windows et Linux | Compatibilité macOS dans DATAC |
 | --- | --- | --- | --- |
 | Agilent / HP 34970A | <ul><li>RS-232, y compris via un adaptateur USB vers RS-232 FTDI Chipi-X10</li><li>GPIB</li></ul> | <ul><li>Pilote série</li><li>Pilote GPIB compatible (non vérifié)</li></ul> | <ul><li>RS-232 avec un adaptateur compatible, à essayer.</li><li>GPIB non vérifié.</li></ul> |
 | Keysight 34972A | <ul><li>USB</li><li>Réseau local (LAN)</li></ul> | Keysight IO Libraries Suite | Pilote Keysight indisponible. PyVISA-py via le réseau local ou l’USB reste à vérifier. |
 | Keysight DAQ970A | <ul><li>USB</li><li>Réseau local (LAN)</li></ul> | Keysight IO Libraries Suite | Pilote Keysight indisponible. PyVISA-py via le réseau local ou l’USB reste à vérifier. |
+| Anton Paar MKT 50 | RS-232, y compris via un adaptateur USB vers RS-232 compatible | Pilote série et PyVISA-py | RS-232 avec un adaptateur compatible. Fonctionnement sur matériel à vérifier. |
 
 Pour demander la prise en charge d’un autre instrument, [ouvrez un ticket sur GitHub](https://github.com/Seriewyn/datac/issues/new).
 
@@ -168,6 +169,8 @@ L’édition Linux fournit un pilote VISA pour Linux. Keysight ne propose pas d�
 Pour relier la 34970A en RS-232 à un ordinateur sans port série, utilisez un adaptateur USB vers RS-232 reconnu par votre système. Le Chipi-X10, par exemple, se branche en USB côté ordinateur et fournit un connecteur série DB9. [Fiche constructeur FTDI Chipi-X10](https://ftdichip.com/products/chipi-x10/)
 
 Une liaison GPIB nécessite un pilote compatible avec votre adaptateur GPIB. En USB, votre compte doit pouvoir accéder à l’instrument. En réseau local, vérifiez que le poste et la centrale peuvent communiquer.
+
+Pour l’**Anton Paar MKT 50**, activez le RS-232 sur l’instrument et commencez avec **9600 bauds, 8 bits de données, sans parité, 1 bit d’arrêt et sans contrôle de flux**. Utilisez une liaison RS-232 droite. Revenez en mode mesure avant de cliquer sur **Détecter** dans DATAC. Les deux voies de température apparaissent dans **Capteurs** et fournissent des valeurs en °C.
 
 Sous Debian ou Ubuntu, installez le paquet `python3-venv` si Python ne parvient pas à créer l’environnement virtuel. Pour accéder à un port RS-232, ajoutez votre compte au groupe `dialout`, puis déconnectez-vous et reconnectez-vous.
 

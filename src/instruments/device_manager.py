@@ -11,7 +11,7 @@ from typing import Callable, Dict, Iterable, List, Mapping, Optional
 import pyvisa
 from pyvisa import VisaIOError
 
-from instruments.drivers import IDN, VisaDevice, device_from_idn
+from instruments.drivers import IDN, MKT50, VisaDevice, device_from_idn
 from instruments.serial_probe import SerialGuess, probe_34970a_asrl_idn
 from localization import tr
 
@@ -162,10 +162,17 @@ class DeviceManager:
         rm = self._manager_for(resource_name)
         try:
             if resource_name.upper().startswith("ASRL"):
+                preferred = self._serial_guess.get(resource_name)
+                if selection_query == "*IDN?":
+                    thermometer = MKT50(rm, resource_name, timeout_ms=self.probe_timeout_ms)
+                    thermometer_id, settings = thermometer.probe_serial_settings(preferred, lambda: False)
+                    if thermometer_id is not None:
+                        self._serial_guess[resource_name] = settings
+                        return thermometer_id
                 idn_str, guess = probe_34970a_asrl_idn(
                     rm,
                     resource_name,
-                    preferred=self._serial_guess.get(resource_name),
+                    preferred=preferred,
                     read_termination=self.read_termination,
                     write_termination=self.write_termination,
                     timeout_ms=self.serial_probe_timeout_ms,
